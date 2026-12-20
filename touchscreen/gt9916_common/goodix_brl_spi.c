@@ -242,6 +242,12 @@ static int goodix_spi_probe(struct spi_device *spi)
 		ts_err("failed register goodix platform device, %d", ret);
 		goto err_pdev;
 	}
+	if (!goodix_ts_core_probe_ok()) {
+		ts_info("goodix core probe failed, releasing spi device");
+		platform_device_unregister(goodix_pdev);
+		goodix_pdev = NULL;
+		return -ENODEV;
+	}
 	ts_info("spi probe out");
 	return 0;
 

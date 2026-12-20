@@ -177,7 +177,7 @@ int goodix_get_ic_type(struct device_node *node,
 		return 0;
 	}
 
-	if (strstr(ic_name, "brl-b")) {
+	if (strstr(ic_name, "brl-b") || of_device_is_compatible(node, "goodix,gt9916")) {
 		ts_info("ic type is brl-b");
 		bus_inf->ic_type = IC_TYPE_BERLIN_B;
 		if (strstr(ic_name, "ga687x")) {

@@ -39,6 +39,11 @@
 struct goodix_module goodix_modules;
 int core_module_prob_sate = CORE_MODULE_UNPROBED;
 
+bool goodix_ts_core_probe_ok(void)
+{
+	return core_module_prob_sate == CORE_MODULE_PROB_SUCCESS;
+}
+
 static int goodix_send_ic_config(struct goodix_ts_core *cd, int type);
 /**
  * __do_register_ext_module - register external module
@@ -2352,12 +2357,18 @@ static int goodix_ts_core_init(void)
 	int ret;
 
 	ts_info("Core layer init:%s", GOODIX_DRIVER_VERSION);
+	ret = platform_driver_register(&goodix_ts_driver);
+	if (ret) {
+		ts_err("failed add platform driver");
+		return ret;
+	}
 	ret = goodix_spi_bus_init();
 	if (ret) {
 		ts_err("failed add bus driver");
+		platform_driver_unregister(&goodix_ts_driver);
 		return ret;
 	}
-	return platform_driver_register(&goodix_ts_driver);
+	return 0;
 }
 
 static void goodix_ts_core_exit(void)

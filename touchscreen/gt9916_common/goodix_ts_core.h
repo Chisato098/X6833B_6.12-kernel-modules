@@ -672,6 +672,7 @@ void goodix_fw_update_uninit(void);
 int goodix_do_fw_update(struct goodix_ic_config *ic_config, int mode);
 
 int goodix_get_ic_type(struct device_node *node, struct goodix_bus_interface *bus_inf);
+bool goodix_ts_core_probe_ok(void);
 int goodix_do_inspect(struct goodix_ts_core *cd, struct ts_rawdata_info *info);
 int goodix_gesture_enable(int enable);
 int gesture_module_init(void);

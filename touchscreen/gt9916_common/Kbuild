@@ -12,3 +12,6 @@ gt9916_common-y := \
 	goodix_ts_tools.o
 
 ccflags-y += -I$(src)/../../include
+
+ccflags-y += -DCONFIG_MTK_CMDQ_MBOX_EXT=1
+ccflags-y += -DCONFIG_DRM_PANEL_MCD_COMMON_MODULE=1 -DCONFIG_USDM_PANEL_BIG_LOCK=1

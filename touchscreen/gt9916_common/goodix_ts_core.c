@@ -848,7 +848,7 @@ exit:
 static int rawdata_proc_open(struct inode *inode, struct file *file)
 {
 	return single_open_size(file, rawdata_proc_show,
-			PDE_DATA(inode), PAGE_SIZE * 10);
+			pde_data(inode), PAGE_SIZE * 10);
 }
 
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 6, 0))
@@ -2285,7 +2285,7 @@ err_out:
 	return ret;
 }
 
-static int goodix_ts_remove(struct platform_device *pdev)
+static void goodix_ts_remove(struct platform_device *pdev)
 {
 	struct goodix_ts_core *core_data = platform_get_drvdata(pdev);
 	struct goodix_ts_hw_ops *hw_ops = core_data->hw_ops;
@@ -2317,7 +2317,6 @@ static int goodix_ts_remove(struct platform_device *pdev)
 		goodix_ts_power_off(core_data);
 	}
 
-	return 0;
 }
 
 #if IS_ENABLED(CONFIG_PM)
@@ -2368,6 +2367,7 @@ static void goodix_ts_core_exit(void)
 	goodix_spi_bus_exit();
 }
 
+#if IS_ENABLED(CONFIG_TOUCHSCREEN_TRAN_TS)
 static struct ts_controller goodix_controller;
 
 static void tran_tp_reset_level(int level)
@@ -2550,6 +2550,10 @@ static void __exit goodix_device_exit(void)
 
 module_init(goodix_device_init);
 module_exit(goodix_device_exit);
+#else
+module_init(goodix_ts_core_init);
+module_exit(goodix_ts_core_exit);
+#endif
 
 MODULE_DESCRIPTION("Goodix Touchscreen Core Module");
 MODULE_AUTHOR("Goodix, Inc.");

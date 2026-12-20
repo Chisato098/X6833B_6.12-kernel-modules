@@ -1,33 +1,136 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
  * Copyright (c) 2021 MediaTek Inc.
- *
- * Reconstructed KJ7 5.10 panel ABI; not the donor 6.12 layout.
  */
 
 #ifndef __MTK_PANEL_EXT_H__
 #define __MTK_PANEL_EXT_H__
 
-#include <linux/version.h>
+#include <drm/drm_mipi_dsi.h>
 #include <drm/drm_panel.h>
 #include <drm/drm_modes.h>
-#include <drm/mediatek_drm.h>
+#include <uapi/drm/mediatek_drm.h>
+#ifndef DRM_CMDQ_DISABLE
+#include <linux/soc/mediatek/mtk-cmdq-ext.h>
+#else
+#include "mtk-cmdq-ext.h"
+#endif
 
 #define RT_MAX_NUM 10
 #define ESD_CHECK_NUM 3
+#if IS_ENABLED(CONFIG_DRM_PANEL_MCD_COMMON)
+#define MAX_TX_CMD_NUM 32
+#else
 #define MAX_TX_CMD_NUM 20
+#endif
 #define MAX_RX_CMD_NUM 20
-#define READ_DDIC_SLOT_NUM 4
+#define READ_DDIC_SLOT_NUM 6
+#define READ_DDIC_SLOT_V2_NUM 66
 #define MAX_DYN_CMD_NUM 20
 #define MAX_TX_CMD_NUM_PACK 64
+#define MAX_MODE_SWITCH_CMD_NUM 20
+#define MTK_MAX_PANEL 2
 
 struct mtk_dsi;
 struct cmdq_pkt;
+
+enum dsi_cmd_verion {
+	DSI_CMD_V1, /* legacy */
+	DSI_CMD_V2,
+	DSI_CMD_VERSION_NUM
+};
+
+#define MTK_MIPI_DSI_CMD_EXTERNAL				BIT(0)
+#define MTK_MIPI_DSI_CMD_BY_CPU					BIT(1)
+#define MTK_MIPI_DSI_CMD_NEED_LOCK				BIT(2)
+#define MTK_MIPI_DSI_CMD_KICK_IDLE				BIT(3)
+#define MTK_MIPI_DSI_CRTC_ID					BIT(4)
+#define MTK_MIPI_DSI_SKIP_CRTC_EN				BIT(5)
+
+#define MTK_MIPI_DSI_GCE_INPUT_HANDLE_READY		BIT(16)
+#define MTK_MIPI_DSI_GCE_CREATE_HANDLE			BIT(17)
+#define MTK_MIPI_DSI_GCE_BLOCKING_FLUSH			BIT(18)
+#define MTK_MIPI_DSI_GCE_NON_BLOCKING_FLUSH		BIT(19)
+#define MTK_MIPI_DSI_GCE_USE_CFG_THREAD			BIT(20)
+#define MTK_MIPI_DSI_GCE_USE_DSI_THREAD			BIT(21)
+#define MTK_MIPI_DSI_GCE_USE_DSI_CMD_EVENT		BIT(22)
+#define MTK_MIPI_DSI_GCE_BUSY_POLLING			BIT(23)
+
+struct mtk_dsi_cmd_option {
+	u32 flags;
+	u32 crtc_id;
+};
+
+enum packet_transfer_mode {
+	PACKET_NULL,
+	PACKET_LP_MODE,
+	PACKET_HS_MODE,
+	PACKET_MODE_NUM
+};
+
+enum read_ddic_scn {
+	READ_COMMON_SCN,
+	ESD_CHECK_SCN,
+	READ_SCN_NUM,
+};
+
+struct mtk_dsi_cmd_msg {
+	bool is_rd; /* 0:write 1:read */
+	bool is_package;
+	bool rd_to_slot;
+	u32 slot_idx;
+	u32 cmd_num;
+	enum read_ddic_scn read_scn;
+	enum packet_transfer_mode transfer_mode;
+	struct mipi_dsi_msg *cmd_msg;
+};
+
 struct mtk_panel_para_table {
 	u8 count;
 	u8 para_list[64];
 };
 
+//Custom DDIC CMD data structure for Titan projects which need to TX 510 bytes
+//Titan Customer should use below data structure to send large DDIC CMD at once
+struct mtk_panel_para_table_titan {
+	u32 count;
+	u8 para_list[510];
+};
+
+/*
+ *	DSI data type:
+ *	DSI_DCS_WRITE_SHORT_PACKET_NO_PARAM		0x05
+ *	DSI_DCS_WRITE_SHORT_PACKET_1_PARAM		0x15
+ *	DSI_DCS_WRITE_LONG_PACKET					0x39
+ *	DSI_DCS_READ_NO_PARAM						0x06
+
+ *	DSI_GERNERIC_WRITE_SHORT_NO_PARAM			0x03
+ *	DSI_GERNERIC_WRITE_SHORT_1_PARAM			0x13
+ *	DSI_GERNERIC_WRITE_SHORT_1_PARAM			0x23
+ *	DSI_GERNERIC_WRITE_LONG_PACKET				0x29
+ *	DSI_GERNERIC_READ_NO_PARAM					0x04
+ *	DSI_GERNERIC_READ_1_PARAM					0x14
+ *	DSI_GERNERIC_READ_2_PARAM					0x24
+ */
+
+struct lcm_sample_cust_data {
+	unsigned int cmd;
+	char *name;
+	unsigned int type;
+};
+
+/**
+ * struct mtk_ddic_dsi_msg - MTK write/read DDIC RG cmd buffer
+ * @channel: virtual channel id
+ * @flags: flags controlling this message transmission
+ * @type: payload data type array
+ * @tx_len: length of @tx_buf
+ * @tx_buf: data array to be written
+ * @tx_cmd_num: tx cmd number
+ * @rx_len: length of @rx_buf
+ * @rx_buf: data array to be read, or NULL
+ * @rx_cmd_num: rx cmd number
+ */
 struct mtk_ddic_dsi_msg {
 	u8 channel;
 	u16 flags;
@@ -54,6 +157,7 @@ struct mtk_ddic_cmd {
 	unsigned char *para_list;
 };
 
+
 struct mtk_ddic_dsi_cmd {
 	unsigned int is_package;
 	unsigned int is_hs;
@@ -61,6 +165,49 @@ struct mtk_ddic_dsi_cmd {
 	struct mtk_ddic_cmd mtk_ddic_cmd_table[MAX_TX_CMD_NUM_PACK];
 };
 
+struct mtk_mode_switch_cmd {
+	unsigned int cmd_num;
+	unsigned char para_list[256];
+};
+
+struct mode_switch_params {
+	unsigned int num_cmd;
+	struct mtk_mode_switch_cmd ms_table[MAX_MODE_SWITCH_CMD_NUM];
+};
+
+//send ddic cmd by gce, return err if cmdq handle is null
+#define MTK_LCM_DSI_CMD_PROP_CMDQ        BIT(0)
+//send ddic cmd by gce, create one if cmdq handle is null
+#define MTK_LCM_DSI_CMD_PROP_CMDQ_FORCE  BIT(1)
+//send cmd when TE signaled
+#define MTK_LCM_DSI_CMD_PROP_ALIGN_TE    BIT(2)
+//send all cmds within 1 dsi burst
+#define MTK_LCM_DSI_CMD_PROP_PACK        BIT(3)
+//send ddic cmd with gce callback without blocking
+#define MTK_LCM_DSI_CMD_PROP_ASYNC       BIT(4)
+//send ddic cmd with crtc mutex lock
+#define MTK_LCM_DSI_CMD_PROP_LOCK        BIT(5)
+//send ddic cmd with when frame done
+#define MTK_LCM_DSI_CMD_PROP_ALIGN_FRAME BIT(6)
+//send ddic read cmd
+#define MTK_LCM_DSI_CMD_PROP_READ        BIT(7)
+
+struct mtk_lcm_dsi_cmd {
+	struct mipi_dsi_msg msg; //ddic cmd detail information
+	bool tx_free; //free tx buf or not when job done
+	bool rx_free; //free rx buf or not when job done
+	struct list_head list;
+};
+
+struct mtk_lcm_dsi_cmd_packet {
+	unsigned int channel;
+	unsigned int prop;
+	struct list_head cmd_list;
+};
+
+typedef int (*mtk_dsi_ddic_cmd) (void *dsi, void *handle, struct mtk_dsi_cmd_option *cmd_opt,
+				const struct mtk_dsi_cmd_msg *data);
+typedef  void (*mtk_dsi_ddic_handler_cb)(struct cmdq_cb_data data);
 typedef void (*dcs_write_gce) (struct mtk_dsi *dsi, struct cmdq_pkt *handle,
 				const void *data, size_t len);
 typedef void (*dcs_write_gce_pack) (struct mtk_dsi *dsi, struct cmdq_pkt *handle,
@@ -69,6 +216,27 @@ typedef void (*dcs_grp_write_gce) (struct mtk_dsi *dsi, struct cmdq_pkt *handle,
 				struct mtk_panel_para_table *para_table,
 				unsigned int para_size);
 typedef int (*panel_tch_rst) (void);
+typedef int (*ddic_dsi_send_cmd)(struct mtk_ddic_dsi_msg *cmd_msg, int blocking,
+				bool need_lock);
+typedef int (*dic_dsi_read_cmd)(struct mtk_ddic_dsi_msg *cmd_msg, bool need_lock);
+
+enum MTK_PANEL_BASE_VOLTAGE {
+	MTK_PANEL_ANODE_BASE_VOLTAGE,
+	MTK_PANEL_ANODE_OFFSET_VOLTAGE,
+	MTK_PANEL_ANODE_ELVSS_VOLTAGE,
+	MTK_PANEL_BASE_VOLTAGE_NUM,
+};
+
+struct panel_base_volatage_info {
+	unsigned char reg_addr;
+	unsigned char read_len;
+	struct mtk_panel_para_table page;
+	struct mtk_panel_para_table offset;
+};
+
+enum MTK_PANEL_DDIC_OPS {
+	MTK_PANEL_DESTROY_DDIC_PACKET,
+};
 
 enum MTK_PANEL_OUTPUT_PORT_MODE {
 	MTK_PANEL_SINGLE_PORT = 0x0,
@@ -87,16 +255,6 @@ enum MTK_PANEL_SPR_OUTPUT_MODE {
 	MTK_PANEL_lOOSELY_SPR_8_BITS,
 	MTK_PANEL_lOOSELY_SPR_10_BITS,
 	MTK_PANEL_PACKED_SPR_12_BITS,
-};
-
-enum MTK_PANEL_SPR_MODE {
-	MTK_PANEL_RGBG_BGRG_TYPE = 0,
-	MTK_PANEL_BGRG_RGBG_TYPE,
-	MTK_PANEL_RGBRGB_BGRBGR_TYPE,
-	MTK_PANEL_BGRBGR_RGBRGB_TYPE,
-	MTK_PANEL_RGBRGB_BRGBRG_TYPE,
-	MTK_PANEL_BRGBRG_RGBRGB_TYPE,
-	MTK_PANEL_EXT_TYPE,
 };
 
 struct esd_check_item {
@@ -135,6 +293,17 @@ enum MODE_CHANGE_INDEX {
 	MODE_DSI_RES = BIT(3),
 };
 
+enum RES_SWITCH_TYPE {
+	RES_SWITCH_NO_USE,
+	RES_SWITCH_ON_DDIC,
+	RES_SWITCH_ON_AP,
+};
+
+enum MTE_SUPPORT_TYPE {
+	MTE_NOT_SUPPORT,
+	MTE_SUPPORT,
+};
+
 enum MTK_LCM_DUMP_FLAG {
 	MTK_DRM_PANEL_DUMP_PARAMS,
 	MTK_DRM_PANEL_DUMP_OPS,
@@ -146,6 +315,16 @@ enum SPR_COLOR_PARAMS_TYPE {
 	SPR_BORDER_SET,
 	SPR_SPE_SET,
 	SPR_COLOR_PARAMS_TYPE_NUM,
+};
+
+enum SPR_SWITCH_TYPE {
+	SPR_SWITCH_TYPE1 = 0,
+	SPR_SWITCH_TYPE2,
+};
+
+enum REQUEST_TE_OPERATE {
+	DISABLE_REQUEST_TE = 0,
+	ENABLE_REQUSET_TE,
 };
 
 struct spr_color_params {
@@ -190,13 +369,25 @@ struct mtk_panel_spr_params {
 	unsigned int spr_format_type;
 	unsigned int rg_xy_swap;
 	struct spr_color_params spr_color_params[SPR_COLOR_PARAMS_TYPE_NUM];
+	unsigned int *spr_ip_params;
+	unsigned int *spr_ip_shrink_params;
+	unsigned int *mtk_spr_ip_params;
+	unsigned int spr_ip_params_len;
+	unsigned int spr_switch_type;
 };
 
-struct dsc_rc_range_parameters {
-	u8 range_min_qp;
-	u8 range_max_qp;
-	u8 range_bpg_offset;
+struct mtk_panel_dsc_ext_pps_cfg {
+	unsigned int enable;
+	unsigned int *rc_buf_thresh;
+	unsigned int rc_buf_thresh_count;
+	unsigned int *range_min_qp;
+	unsigned int range_min_qp_count;
+	unsigned int *range_max_qp;
+	unsigned int range_max_qp_count;
+	int *range_bpg_ofs;
+	unsigned int range_bpg_ofs_count;
 };
+
 
 struct mtk_panel_dsc_params {
 	unsigned int enable;
@@ -211,8 +402,8 @@ struct mtk_panel_dsc_params {
 	unsigned int dsc_line_buf_depth;
 	unsigned int bp_enable;
 	unsigned int bit_per_pixel;
-	unsigned int pic_height;
-	unsigned int pic_width;
+	unsigned int pic_height; /* need to check */
+	unsigned int pic_width;  /* need to check */
 	unsigned int slice_height;
 	unsigned int slice_width;
 	unsigned int chunk_size;
@@ -234,10 +425,9 @@ struct mtk_panel_dsc_params {
 	unsigned int rc_quant_incr_limit1;
 	unsigned int rc_tgt_offset_hi;
 	unsigned int rc_tgt_offset_lo;
-	unsigned int rc_buf_thresh[14];
-	struct dsc_rc_range_parameters rc_range_parameters[15];
+	unsigned int rate_control_m;
+	struct mtk_panel_dsc_ext_pps_cfg ext_pps_cfg;
 };
-
 struct mtk_dsi_phy_timcon {
 	unsigned int hs_trail;
 	unsigned int hs_prpr;
@@ -269,6 +459,7 @@ struct dynamic_mipi_params {
 	unsigned int hsa;
 	unsigned int hbp;
 	unsigned int hfp;
+	/*Msync 2.0*/
 	unsigned int max_vfp_for_msync_dyn;
 };
 
@@ -283,6 +474,12 @@ struct dynamic_fps_params {
 	unsigned int vact_timing_fps;
 	unsigned int data_rate;
 	struct dfps_switch_cmd dfps_cmd_table[MAX_DYN_CMD_NUM];
+};
+
+struct mtk_bl_ext_config {
+	unsigned int cfg_flag;
+	unsigned int backlight_level;
+	unsigned int elvss_pn;
 };
 
 /* M-SYNC2.0 */
@@ -348,6 +545,8 @@ struct msync_trigger_level_te_table {
 };
 
 struct msync_cmd_table {
+	bool need_switch_level_tb;
+	bool need_close_when_lowfps;
 	unsigned int te_type;
 	unsigned int msync_max_fps;
 	unsigned int msync_min_fps;
@@ -358,26 +557,40 @@ struct msync_cmd_table {
 	struct msync_trigger_level_te_table trigger_level_te_tb;
 };
 
+enum DISPLAY_MODE {
+	DISPLAY_MODE_0 = 0,
+	DISPLAY_MODE_1,
+	DISPLAY_MODE_2,
+	DISPLAY_MODE_3,
+	DISPLAY_MODE_4,
+	DISPLAY_MODE_5,
+	DISPLAY_MODE_6,
+	DISPLAY_MODE_7,
+	DISPLAY_MODE_8,
+	DISPLAY_MODE_9,
+	DISPLAY_MODE_10,
+	DISPLAY_MODE_11,
+	DISPLAY_MODE_NUM,
+};
+
 struct mtk_panel_params {
-	bool use_icom_power_on_seq;
-	bool use_icom_power_off_seq;
-	unsigned int tran_head_ext;
-	unsigned int change_fps_by_vfp_send_cmd;
+#if IS_ENABLED(CONFIG_DRM_PANEL_MCD_COMMON)
+	struct drm_panel *drm_panel;
+#endif
 	unsigned int pll_clk;
 	unsigned int data_rate;
-	unsigned int data_rate_khz;
-	unsigned int vdo_per_frame_lp_enable;
+	//either pll_clk or data_rate must be set, event if data_rate_khz is set
+	unsigned int data_rate_khz; //only used in exact value for fps
+	unsigned int vdo_keep_hs_perline; /* Enable video mode HFP keep HS */
+	unsigned int change_fps_by_vfp_send_cmd;
 	struct mtk_dsi_phy_timcon phy_timcon;
 	unsigned int vfp_low_power;
 	struct dynamic_mipi_params dyn;
 	struct dynamic_fps_params dyn_fps;
-	bool skip_unnecessary_switch;
 	struct mtk_ddic_dsi_cmd send_cmd_to_ddic;
 	unsigned int cust_esd_check;
 	unsigned int esd_check_enable;
 	struct esd_check_item lcm_esd_check_table[ESD_CHECK_NUM];
-	/* Transsion 5.10 OEM ESD/panel extension fields (32 bytes) */
-	unsigned int tran_esd_ext_pad[8];
 	unsigned int ssc_enable;
 	unsigned int bdg_ssc_enable;
 	unsigned int ssc_range;
@@ -394,13 +607,18 @@ struct mtk_panel_params {
 	void *corner_pattern_lt_addr;
 	void *corner_pattern_lt_addr_l;
 	void *corner_pattern_lt_addr_r;
+	void *corner_pattern_size_per_line;
 	unsigned int physical_width_um;
 	unsigned int physical_height_um;
 	unsigned int lane_swap_en;
+	unsigned int bdg_lane_swap_en;
 	unsigned int is_cphy;
 	enum MIPITX_PHY_LANE_SWAP
 		lane_swap[MIPITX_PHY_PORT_NUM][MIPITX_PHY_LANE_NUM];
+	bool pn_swap[MIPITX_PHY_PORT_NUM][MIPITX_PHY_LANE_NUM];
+	unsigned int dsc_param_load_mode;
 	struct mtk_panel_dsc_params dsc_params;
+	struct mtk_panel_dsc_params dsc_params_spr_in;
 	unsigned int output_mode;
 	unsigned int spr_output_mode;
 	unsigned int lcm_cmd_if;
@@ -409,19 +627,57 @@ struct mtk_panel_params {
 	unsigned int lcm_index;
 	unsigned int wait_sof_before_dec_vfp;
 	unsigned int doze_delay;
-	unsigned int tran_lp_ext_pad[2];
-	unsigned int lp_perline_en;
+	unsigned int lp_perline_en; //0: lp perframe 1: lp perline
 	unsigned int cmd_null_pkt_en;
 	unsigned int cmd_null_pkt_len;
-	unsigned int set_area_before_trigger;
+	unsigned int dconfig_mipi_chg_en;
+	unsigned int lcm_degree;
+//Settings for LFR Function:
 	unsigned int lfr_enable;
 	unsigned int lfr_minimum_fps;
+	/*Msync 2.0*/
 	unsigned int msync2_enable;
 	unsigned int max_vfp_for_msync;
 	struct msync_cmd_table msync_cmd_table;
+
 	struct mtk_panel_cm_params cm_params;
 	struct mtk_panel_spr_params spr_params;
+
+	bool disable_rdma_underflow;
 	enum MTK_PANEL_ROTATION rotate;
+	bool is_support_od;
+	bool is_support_dmr;
+	bool is_support_dbi;
+
+	/*Msync 3.0*/
+	unsigned int skip_vblank;
+	bool vblank_off;
+
+	struct mode_switch_params mode_switch_cmd;
+	unsigned int mode_switch_cmdq;
+	/* PRE_XX */
+	unsigned int merge_trig_offset;
+	unsigned int prefetch_offset;
+	unsigned int real_te_duration;
+	bool is_gce_delay;
+	bool skip_wait_real_te;	/* 0: wait real te by hwc, 1: skip */
+	unsigned int SilkyBrightnessDelay;
+
+	bool dual_swap;
+	unsigned int mode_switch_delay;
+
+	unsigned int physical_width;
+	unsigned int physical_height;
+	unsigned int crop_width[MTK_MAX_PANEL];
+	unsigned int crop_height[MTK_MAX_PANEL];
+
+	/*vdo ltpo*/
+	unsigned int ltpo_vm_enable;
+	unsigned int ltpo_vm_minimum_fps;
+
+	/* update by ddic*/
+	unsigned int cur_skip_vblank;
+	unsigned int cur_te_duration;
 };
 
 struct mtk_panel_ext {
@@ -443,16 +699,35 @@ enum mtk_lcm_version {
 	MTK_COMMON_LCM_DRV,
 };
 
+struct mtk_oddmr_panelid {
+	uint32_t len;
+	uint8_t data[16];
+};
+
 struct mtk_panel_funcs {
+#if IS_ENABLED(CONFIG_DRM_PANEL_MCD_COMMON)
+	int (*late_register)(struct drm_panel *panel);
+	int (*set_power)(struct drm_panel *panel, int power);
+#endif
+#if IS_ENABLED(CONFIG_USDM_PANEL_BIG_LOCK)
+	int (*set_panel_lock)(struct drm_panel *panel, int lock);
+	int (*set_panel_lock_pid)(struct drm_panel *panel, int pid);
+#endif
+	int (*set_bl_elvss_cmdq)(void *dsi_drv, dcs_grp_write_gce cb,
+		void *handle, struct mtk_bl_ext_config *bl_ext_config);
+	int (*read_elvss_base_voltage)(void *dsi_drv, ddic_dsi_send_cmd send_cb,
+		dic_dsi_read_cmd read_cb, struct DISP_PANEL_BASE_VOLTAGE *base_volageg);
 	int (*set_backlight_cmdq)(void *dsi_drv, dcs_write_gce cb,
 		void *handle, unsigned int level);
+	int (*set_spr_cmdq)(void *dsi_drv, struct drm_panel *panel, dcs_grp_write_gce cb,
+		void *handle, unsigned int en);
 	int (*set_aod_light_mode)(void *dsi_drv, dcs_write_gce cb,
 		void *handle, unsigned int mode);
 	int (*set_backlight_grp_cmdq)(void *dsi_drv, dcs_grp_write_gce cb,
 		void *handle, unsigned int level);
+	int (*set_backlight_grp_cmdq_v2)(void *dsi_drv, mtk_dsi_ddic_cmd cb,
+		void *handle, unsigned int level, struct mtk_dsi_cmd_option *cmd_opt);
 	int (*reset)(struct drm_panel *panel, int on);
-	/* Transsion 5.10 slot +0x20 */
-	int (*lcm_power_set)(struct drm_panel *panel, int on);
 	int (*ata_check)(struct drm_panel *panel);
 	int (*ext_param_set)(struct drm_panel *panel,
 		struct drm_connector *connector, unsigned int mode);
@@ -460,6 +735,8 @@ struct mtk_panel_funcs {
 		struct drm_connector *connector,
 		struct mtk_panel_params **ext_para,
 		unsigned int mode);
+	enum RES_SWITCH_TYPE (*get_res_switch_type)(void);
+	int (*scaling_mode_mapping)(int mode_idx);
 	int (*mode_switch)(struct drm_panel *panel,
 		struct drm_connector *connector, unsigned int cur_mode,
 		unsigned int dst_mode, enum MTK_PANEL_MODE_SWITCH_STAGE stage);
@@ -471,41 +748,147 @@ struct mtk_panel_funcs {
 	int (*msync_te_level_switch_grp)(void *dsi, dcs_grp_write_gce cb,
 		void *handle, struct drm_panel *panel, unsigned int fps_level);
 	int (*msync_cmd_set_min_fps)(void *dsi, dcs_write_gce cb,
-		void *handle, unsigned int flag);
+			void *handle, unsigned int flag);
 	int (*get_virtual_heigh)(void);
 	int (*get_virtual_width)(void);
-	int (*ext_cmd_set)(void *dsi, dcs_write_gce cb, void *handle);
+#if IS_ENABLED(CONFIG_ENABLE_SERDES_HOTPLUG)
+	int (*get_link_status)(struct drm_panel *panel);
+#endif
+	void (*get_switch_mode_delay)(enum SWITCH_MODE_DELAY **switch_mode_delay,
+		unsigned int mode_num);
+	/**
+	 * @doze_enable_start:
+	 *
+	 * Call the @doze_enable_start before starting AOD mode.
+	 * The LCM off may add here to avoid panel show unexpected
+	 * content when switching to specific panel low power mode.
+	 */
 	int (*doze_enable_start)(struct drm_panel *panel,
 		void *dsi_drv, dcs_write_gce cb, void *handle);
+	int (*doze_enable_start_v2)(struct drm_panel *panel,
+		void *dsi_drv, mtk_dsi_ddic_cmd cb, void *handle,
+		 struct mtk_dsi_cmd_option *cmd_opt);
+
+	/**
+	 * @doze_enable:
+	 *
+	 * Call the @doze_enable starts AOD mode.
+	 */
 	int (*doze_enable)(struct drm_panel *panel,
 		void *dsi_drv, dcs_write_gce cb, void *handle);
+	int (*doze_enable_v2)(struct drm_panel *panel,
+		void *dsi_drv, mtk_dsi_ddic_cmd cb, void *handle,
+		struct mtk_dsi_cmd_option *cmd_opt);
+
+	/**
+	 * @doze_disable:
+	 *
+	 * Call the @doze_disable before ending AOD mode.
+	 */
 	int (*doze_disable)(struct drm_panel *panel,
 		void *dsi_drv, dcs_write_gce cb, void *handle);
+	int (*doze_disable_v2)(struct drm_panel *panel,
+		void *dsi_drv, mtk_dsi_ddic_cmd cb, void *handle,
+		struct mtk_dsi_cmd_option *cmd_opt);
+
+	/**
+	 * @doze_post_disp_on:
+	 *
+	 * In some situation, the LCM off may set in @doze_enable & @disable.
+	 * After LCM switch to the new mode stable, system call
+	 * @doze_post_disp_on to turn on panel.
+	 */
 	int (*doze_post_disp_on)(struct drm_panel *panel,
 		void *dsi_drv, dcs_write_gce cb, void *handle);
+	int (*doze_post_disp_on_v2)(struct drm_panel *panel,
+		void *dsi_drv, mtk_dsi_ddic_cmd cb, void *handle,
+		struct mtk_dsi_cmd_option *cmd_opt);
+
+	/**
+	 * @doze_area:
+	 *
+	 * Send the panel area in command here.
+	 */
 	int (*doze_area)(struct drm_panel *panel,
 		void *dsi_drv, dcs_write_gce cb, void *handle);
+	int (*doze_area_v2)(struct drm_panel *panel,
+		void *dsi_drv, mtk_dsi_ddic_cmd cb, void *handle,
+		struct mtk_dsi_cmd_option *cmd_opt);
+
+	/**
+	 * @doze_get_mode_flags:
+	 *
+	 * If CV switch is needed for doze mode, fill the mode_flags in this
+	 * function for both CMD and VDO mode.
+	 */
 	unsigned long (*doze_get_mode_flags)(
 		struct drm_panel *panel, int aod_en);
-	/* Transsion 5.10 slot +0xb0 */
-	int (*hbm_set_cmdq_switch)(struct drm_panel *panel, void *dsi_drv,
-		dcs_write_gce cb, void *handle, bool en);
+
 	int (*hbm_set_cmdq)(struct drm_panel *panel, void *dsi_drv,
-		dcs_write_gce cb, void *handle, bool en);
+			    dcs_write_gce cb, void *handle, bool en);
+	int (*hbm_set_cmdq_v2)(struct drm_panel *panel, void *dsi_drv,
+			    mtk_dsi_ddic_cmd cb, void *handle, bool en,
+			    struct mtk_dsi_cmd_option *cmd_opt);
+	int (*hbm_set_lcm_cmdq)(struct drm_panel *panel, void *handle, bool en);
 	void (*hbm_get_state)(struct drm_panel *panel, bool *state);
 	void (*hbm_get_wait_state)(struct drm_panel *panel, bool *wait);
 	bool (*hbm_set_wait_state)(struct drm_panel *panel, bool wait);
+
 	void (*lcm_dump)(struct drm_panel *panel, enum MTK_LCM_DUMP_FLAG flag);
 	enum mtk_lcm_version (*get_lcm_version)(void);
+
 	int (*send_ddic_cmd_pack)(struct drm_panel *panel,
 		void *dsi_drv, dcs_write_gce_pack cb, void *handle);
-	/* Transsion 5.10 slot +0xf0 */
-	int (*tran_ddic_cmd_set_cmdq)(struct drm_panel *panel, void *dsi_drv,
-		dcs_write_gce cb, void *handle, unsigned long cmd);
+	int (*send_ddic_cmd_pack_v2)(struct drm_panel *panel,
+		void *dsi_drv, mtk_dsi_ddic_cmd cb, void *handle,
+		struct mtk_dsi_cmd_option *cmd_opt);
+	int (*ddic_ops)(struct drm_panel *panel, enum MTK_PANEL_DDIC_OPS ops,
+		struct mtk_lcm_dsi_cmd_packet *packet, void *misc);
+	int (*set_value)(int value);
+	int (*cust_funcs)(struct drm_panel *panel,
+		int cmd, void *params, void *handle, void **output);
+	int (*read_panelid)(struct drm_panel *panel, struct mtk_oddmr_panelid *panelid);
+	int (*lcm_update_roi)(struct drm_panel *panel,
+		unsigned int x, unsigned int y,
+		unsigned int w, unsigned int h);
+	int (*lcm_update_roi_cmdq)(void *dsi_drv,
+		dcs_write_gce cb, void *handle,
+		unsigned int x, unsigned int y, unsigned int w, unsigned int h);
+	int (*lcm_update_roi_grp_cmdq)(void *dsi_drv,
+		dcs_grp_write_gce cb, void *handle,
+		unsigned int x, unsigned int y, unsigned int w, unsigned int h);
+	void (*lcm_valid_roi)(struct mtk_panel_params *ext_param,
+		unsigned int *x, unsigned int *y, unsigned int *w, unsigned int *h);
+	int (*get_lcm_power_state)(struct drm_panel *panel);
+	int (*panel_init)(struct drm_panel *panel);
+	int (*panel_deinit)(struct drm_panel *panel);
+	int (*panel_init_v2)(void *dsi_drv, struct drm_panel *panel, void *handle, mtk_dsi_ddic_cmd cb,
+		struct mtk_dsi_cmd_option *cmd_opt);
+	int (*panel_deinit_v2)(void *dsi_drv, struct drm_panel *panel, void *handle, mtk_dsi_ddic_cmd cb,
+		struct mtk_dsi_cmd_option *cmd_opt);
+	int (*mode_switch_v2)(void *dsi_drv, struct drm_panel *panel, void *handle, mtk_dsi_ddic_cmd cb,
+		struct drm_connector *connector, unsigned int cur_mode,
+		unsigned int dst_mode, enum MTK_PANEL_MODE_SWITCH_STAGE stage, struct mtk_dsi_cmd_option *cmd_opt);
+	int (*set_bl_elvss_cmdq_v2)(void *dsi_drv, mtk_dsi_ddic_cmd cb,
+		void *handle, struct mtk_bl_ext_config *bl_ext_config, struct mtk_dsi_cmd_option *cmd_opt);
+	int (*set_backlight_cmdq_v2)(void *dsi_drv, mtk_dsi_ddic_cmd cb,
+		void *handle, unsigned int level, struct mtk_dsi_cmd_option *cmd_opt);
+	int (*set_aod_light_mode_v2)(void *dsi_drv, mtk_dsi_ddic_cmd cb,
+		void *handle, unsigned int mode, struct mtk_dsi_cmd_option *cmd_opt);
+	int (*set_spr_cmdq_v2)(void *dsi_drv, struct drm_panel *panel, mtk_dsi_ddic_cmd cb,
+		void *handle, unsigned int en, struct mtk_dsi_cmd_option *cmd_opt);
+	int (*lcm_update_roi_v2)(void *dsi_drv, struct drm_panel *panel, mtk_dsi_ddic_cmd cb,
+		unsigned int x, unsigned int y,
+		unsigned int w, unsigned int h,
+		struct mtk_dsi_cmd_option *cmd_opt);
+	int (*lcm_update_roi_cmdq_v2)(void *dsi_drv,
+		mtk_dsi_ddic_cmd cb, void *handle,
+		unsigned int x, unsigned int y, unsigned int w, unsigned int h,
+		struct mtk_dsi_cmd_option *cmd_opt);
+	int (*set_disp_on_cmdq)(struct drm_panel *panel);
+	int (*set_lcm_backlight_cmdq)(struct drm_panel *panel, void *handle,
+		unsigned int level);
 };
-
-static_assert(sizeof(struct mtk_panel_params) == 60904);
-static_assert(sizeof(struct mtk_panel_funcs) == 248);
 
 void mtk_panel_init(struct mtk_panel_ctx *ctx);
 void mtk_panel_add(struct mtk_panel_ctx *ctx);
@@ -522,5 +905,10 @@ int mtk_panel_tch_handle_reg(struct drm_panel *panel);
 void **mtk_panel_tch_handle_init(void);
 int mtk_panel_tch_rst(struct drm_panel *panel);
 enum mtk_lcm_version mtk_drm_get_lcm_version(void);
-
+int mtk_lcm_dsi_ddic_handler(struct mipi_dsi_device *dsi_dev,
+				struct cmdq_pkt *handle,
+				mtk_dsi_ddic_handler_cb handler_cb,
+				struct mtk_lcm_dsi_cmd_packet *packet);
+int mtk_mipi_dsi_cmd(void *dsi, void *handle, struct mtk_dsi_cmd_option *cmd_opt, const struct mtk_dsi_cmd_msg *cmd_msg);
+enum dsi_cmd_verion mtk_dsi_cmd_version(void);
 #endif

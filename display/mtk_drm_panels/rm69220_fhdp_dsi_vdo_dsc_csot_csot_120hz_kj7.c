@@ -251,6 +251,67 @@ static int lcm_setbacklight_cmdq(void *dsi, dcs_write_gce cb, void *handle,
 	return 0;
 }
 
+extern int set_lcm_wrapper(struct cmdq_pkt *handle,
+			   struct mtk_ddic_dsi_msg *cmd_msg, int blocking);
+
+static void kj7_msg_add(struct mtk_ddic_dsi_msg *msg, const u8 *buf, size_t len)
+{
+	unsigned int i = msg->tx_cmd_num;
+
+	if (i >= MAX_TX_CMD_NUM)
+		return;
+	msg->type[i] = len == 1 ? 0x05 : (len == 2 ? 0x15 : 0x39);
+	msg->tx_buf[i] = buf;
+	msg->tx_len[i] = len;
+	msg->tx_cmd_num++;
+}
+
+static int lcm_set_lcm_backlight_cmdq(struct drm_panel *panel, void *handle,
+				      unsigned int level)
+{
+	struct mtk_ddic_dsi_msg msg;
+
+	memset(&msg, 0, sizeof(msg));
+
+	if (level > 511)
+		level = 511;
+	input_brightness = level;
+
+	if (level < 256)
+		mapped_level = level * 13;
+	else
+		mapped_level = (level * 780 - 199680) / 255 + 3315;
+
+	bl_tb0[1] = (mapped_level >> 8) & 0x0f;
+	bl_tb0[2] = mapped_level & 0xff;
+
+	if (mapped_level > 0 && g_aod_enable) {
+		pr_info("[LCM] for aod jump %s\n", __func__);
+		return 0;
+	}
+
+	kj7_msg_add(&msg, switch_page, sizeof(switch_page));
+
+	if (g_need_dim_enable && !g_dim_enable) {
+		bl_dim[1] = 0x28;
+		kj7_msg_add(&msg, bl_dim, sizeof(bl_dim));
+		g_dim_enable = true;
+	}
+	g_need_dim_enable = true;
+
+	if (mapped_level == 0) {
+		bl_dim[1] = 0x20;
+		kj7_msg_add(&msg, bl_dim, sizeof(bl_dim));
+		g_dim_enable = false;
+		g_need_dim_enable = false;
+	}
+
+	kj7_msg_add(&msg, bl_tb0, sizeof(bl_tb0));
+	pr_info("[LCM] %s level = %d, mapped_level = %d\n",
+		__func__, level, mapped_level);
+	return set_lcm_wrapper((struct cmdq_pkt *)handle, &msg, 0);
+}
+
 static int panel_ext_reset(struct drm_panel *panel, int on)
 {
 	struct kj7_panel_lcm *ctx = panel_to_kj7_lcm(panel);
@@ -262,7 +323,7 @@ static int panel_ext_reset(struct drm_panel *panel, int on)
 	return 0;
 }
 
-static int panel_ext_lcm_power_set(struct drm_panel *panel, int on)
+static int __maybe_unused panel_ext_lcm_power_set(struct drm_panel *panel, int on)
 {
 	struct kj7_panel_lcm *ctx = panel_to_kj7_lcm(panel);
 
@@ -300,6 +361,20 @@ static int panel_ext_lcm_power_set(struct drm_panel *panel, int on)
 	pr_info("[LCM] %s end\n", __func__);
 	return 0;
 }
+
+static unsigned int kj7_rc_buf_thresh[] = {
+	14, 28, 42, 56, 70, 84, 98,
+	105, 112, 119, 121, 123, 125, 126,
+};
+static unsigned int kj7_range_min_qp[] = {
+	0, 0, 1, 1, 3, 3, 3, 3, 3, 3, 5, 5, 5, 7, 13,
+};
+static unsigned int kj7_range_max_qp[] = {
+	4, 4, 5, 6, 7, 7, 7, 8, 9, 10, 11, 12, 13, 13, 15,
+};
+static int kj7_range_bpg_ofs[] = {
+	2, 0, 0, -2, -4, -6, -8, -8, -8, -10, -10, -12, -12, -12, -12,
+};
 
 static struct mtk_panel_params ext_params_120hz = {
 	.change_fps_by_vfp_send_cmd = 1,
@@ -363,15 +438,16 @@ static struct mtk_panel_params ext_params_120hz = {
 		.rc_quant_incr_limit1 = 11,
 		.rc_tgt_offset_hi = 3,
 		.rc_tgt_offset_lo = 3,
-		.rc_buf_thresh = {
-			14, 28, 42, 56, 70, 84, 98,
-			105, 112, 119, 121, 123, 125, 126,
-		},
-		.rc_range_parameters = {
-			{0, 4, 2}, {0, 4, 0}, {1, 5, 0}, {1, 6, -2},
-			{3, 7, -4}, {3, 7, -6}, {3, 7, -8}, {3, 8, -8},
-			{3, 9, -8}, {3, 10, -10}, {5, 11, -10}, {5, 12, -12},
-			{5, 13, -12}, {7, 13, -12}, {13, 15, -12},
+		.ext_pps_cfg = {
+			.enable = 1,
+			.rc_buf_thresh = kj7_rc_buf_thresh,
+			.rc_buf_thresh_count = ARRAY_SIZE(kj7_rc_buf_thresh),
+			.range_min_qp = kj7_range_min_qp,
+			.range_min_qp_count = ARRAY_SIZE(kj7_range_min_qp),
+			.range_max_qp = kj7_range_max_qp,
+			.range_max_qp_count = ARRAY_SIZE(kj7_range_max_qp),
+			.range_bpg_ofs = kj7_range_bpg_ofs,
+			.range_bpg_ofs_count = ARRAY_SIZE(kj7_range_bpg_ofs),
 		},
 	},
 	.output_mode = MTK_PANEL_DSC_SINGLE_PORT,
@@ -440,15 +516,16 @@ static struct mtk_panel_params ext_params_60hz = {
 		.rc_quant_incr_limit1 = 11,
 		.rc_tgt_offset_hi = 3,
 		.rc_tgt_offset_lo = 3,
-		.rc_buf_thresh = {
-			14, 28, 42, 56, 70, 84, 98,
-			105, 112, 119, 121, 123, 125, 126,
-		},
-		.rc_range_parameters = {
-			{0, 4, 2}, {0, 4, 0}, {1, 5, 0}, {1, 6, -2},
-			{3, 7, -4}, {3, 7, -6}, {3, 7, -8}, {3, 8, -8},
-			{3, 9, -8}, {3, 10, -10}, {5, 11, -10}, {5, 12, -12},
-			{5, 13, -12}, {7, 13, -12}, {13, 15, -12},
+		.ext_pps_cfg = {
+			.enable = 1,
+			.rc_buf_thresh = kj7_rc_buf_thresh,
+			.rc_buf_thresh_count = ARRAY_SIZE(kj7_rc_buf_thresh),
+			.range_min_qp = kj7_range_min_qp,
+			.range_min_qp_count = ARRAY_SIZE(kj7_range_min_qp),
+			.range_max_qp = kj7_range_max_qp,
+			.range_max_qp_count = ARRAY_SIZE(kj7_range_max_qp),
+			.range_bpg_ofs = kj7_range_bpg_ofs,
+			.range_bpg_ofs_count = ARRAY_SIZE(kj7_range_bpg_ofs),
 		},
 	},
 	.output_mode = MTK_PANEL_DSC_SINGLE_PORT,
@@ -478,6 +555,24 @@ static int mtk_panel_ext_param_set(struct drm_panel *panel,
 
 	g_lcm_fresh_mode = drm_mode_vrefresh(m);
 	return ret;
+}
+
+static int mtk_panel_ext_param_get(struct drm_panel *panel,
+				   struct drm_connector *connector,
+				   struct mtk_panel_params **ext_param,
+				   unsigned int mode)
+{
+	struct drm_display_mode *m = kj7_get_mode_by_id(connector, mode);
+
+	if (!m)
+		return -EINVAL;
+	if (drm_mode_vrefresh(m) == MODE_60_FPS)
+		*ext_param = &ext_params_60hz;
+	else if (drm_mode_vrefresh(m) == MODE_120_FPS)
+		*ext_param = &ext_params_120hz;
+	else
+		return -EINVAL;
+	return 0;
 }
 
 static int panel_doze_enable(struct drm_panel *panel, void *dsi,
@@ -535,7 +630,7 @@ static void apply_rm69220_hbm(void *dsi, dcs_write_gce cb, void *handle, bool en
 	g_need_dim_enable = true;
 }
 
-static int panel_hbm_set_cmdq_switch(struct drm_panel *panel, void *dsi,
+static int __maybe_unused panel_hbm_set_cmdq_switch(struct drm_panel *panel, void *dsi,
 				     dcs_write_gce cb, void *handle, bool en)
 {
 	pr_info("[LCM] %s FPS=%dHz en=%d, mapped_level=%d, aod=%d\n",
@@ -581,7 +676,7 @@ static bool panel_hbm_set_wait_state(struct drm_panel *panel, bool wait)
 	return old;
 }
 
-static int tran_ddic_cmd_set_cmdq(struct drm_panel *panel, void *dsi,
+static int __maybe_unused tran_ddic_cmd_set_cmdq(struct drm_panel *panel, void *dsi,
 				  dcs_write_gce cb, void *handle,
 				  unsigned long index)
 {
@@ -589,14 +684,14 @@ static int tran_ddic_cmd_set_cmdq(struct drm_panel *panel, void *dsi,
 		cb(dsi, handle, switch_page, sizeof(switch_page));
 		bl_dim[1] = 0x28;
 		cb(dsi, handle, bl_dim, sizeof(bl_dim));
-		cmdq_pkt_sleep(handle, CMDQ_MS_TO_TICK(17), CMDQ_GPR_R03);
+		cmdq_pkt_sleep(handle, CMDQ_US_TO_TICK(17 * 1000), CMDQ_GPR_R03);
 		pr_info("%s index=%ld enable ddic dim, fps=%d, aod=%d\n",
 			__func__, index, g_lcm_fresh_mode, g_aod_enable);
 	} else if (index == 0x400) {
 		cb(dsi, handle, switch_page, sizeof(switch_page));
 		bl_dim[1] = 0x20;
 		cb(dsi, handle, bl_dim, sizeof(bl_dim));
-		cmdq_pkt_sleep(handle, CMDQ_MS_TO_TICK(17), CMDQ_GPR_R03);
+		cmdq_pkt_sleep(handle, CMDQ_US_TO_TICK(17 * 1000), CMDQ_GPR_R03);
 		g_dim_enable = false;
 		g_need_dim_enable = false;
 		pr_info("%s index=%ld disable ddic dim, fps=%d, aod=%d\n",
@@ -608,20 +703,35 @@ static int tran_ddic_cmd_set_cmdq(struct drm_panel *panel, void *dsi,
 	return 0;
 }
 
+#if IS_ENABLED(CONFIG_USDM_PANEL_BIG_LOCK)
+static int kj7_set_panel_lock(struct drm_panel *panel, int lock)
+{
+	return 0;
+}
+
+static int kj7_set_panel_lock_pid(struct drm_panel *panel, int pid)
+{
+	return 0;
+}
+#endif
+
 static struct mtk_panel_funcs ext_funcs = {
+#if IS_ENABLED(CONFIG_USDM_PANEL_BIG_LOCK)
+	.set_panel_lock = kj7_set_panel_lock,
+	.set_panel_lock_pid = kj7_set_panel_lock_pid,
+#endif
 	.set_backlight_cmdq = lcm_setbacklight_cmdq,
+	.set_lcm_backlight_cmdq = lcm_set_lcm_backlight_cmdq,
 	.reset = panel_ext_reset,
-	.lcm_power_set = panel_ext_lcm_power_set,
 	.ata_check = kj7_ata_check_0a_9c,
 	.ext_param_set = mtk_panel_ext_param_set,
+	.ext_param_get = mtk_panel_ext_param_get,
 	.doze_enable = panel_doze_enable,
 	.doze_disable = panel_doze_disable,
-	.hbm_set_cmdq_switch = panel_hbm_set_cmdq_switch,
 	.hbm_set_cmdq = panel_hbm_set_cmdq,
 	.hbm_get_state = panel_hbm_get_state,
 	.hbm_get_wait_state = panel_hbm_get_wait_state,
 	.hbm_set_wait_state = panel_hbm_set_wait_state,
-	.tran_ddic_cmd_set_cmdq = tran_ddic_cmd_set_cmdq,
 };
 
 static int lcm_prepare(struct drm_panel *panel)
@@ -818,7 +928,7 @@ static int lcm_probe(struct mipi_dsi_device *dsi)
 	dsi->lanes = 4;
 	dsi->format = MIPI_DSI_FMT_RGB888;
 	dsi->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_BURST |
-			  MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_EOT_PACKET |
+			  MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_NO_EOT_PACKET |
 			  MIPI_DSI_CLOCK_NON_CONTINUOUS;
 
 	backlight = of_parse_phandle(dev->of_node, "backlight", 0);
@@ -860,6 +970,10 @@ static int lcm_probe(struct mipi_dsi_device *dsi)
 	if (ret < 0)
 		drm_panel_remove(&ctx->panel);
 
+#if IS_ENABLED(CONFIG_DRM_PANEL_MCD_COMMON)
+	ext_params_120hz.drm_panel = &ctx->panel;
+	ext_params_60hz.drm_panel = &ctx->panel;
+#endif
 	ret = mtk_panel_ext_create(dev, &ext_params_120hz, &ext_funcs,
 				   &ctx->panel);
 	if (ret < 0)
@@ -869,7 +983,7 @@ static int lcm_probe(struct mipi_dsi_device *dsi)
 	return 0;
 }
 
-static int lcm_remove(struct mipi_dsi_device *dsi)
+static void lcm_remove(struct mipi_dsi_device *dsi)
 {
 	struct kj7_panel_lcm *ctx = mipi_dsi_get_drvdata(dsi);
 	struct mtk_panel_ctx *ext_ctx = find_panel_ctx(&ctx->panel);
@@ -879,7 +993,6 @@ static int lcm_remove(struct mipi_dsi_device *dsi)
 	drm_panel_remove(&ctx->panel);
 	mtk_panel_detach(ext_ctx);
 	mtk_panel_remove(ext_ctx);
-	return 0;
 }
 
 static void lcm_shutdown(struct mipi_dsi_device *dsi)

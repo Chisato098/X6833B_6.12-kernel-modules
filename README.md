@@ -1,6 +1,6 @@
 # TECNO KJ7 board kernel modules
 
-Source for four external modules used by TECNO Spark 20 Pro+ (KJ7 / MT6789):
+Source for five external modules used by TECNO Spark 20 Pro+ (KJ7 / MT6789):
 
 | Selection | Output | Source status |
 | --- | --- | --- |
@@ -8,6 +8,7 @@ Source for four external modules used by TECNO Spark 20 Pro+ (KJ7 / MT6789):
 | `panel-rm69220` | `rm69220_fhdp_dsi_vdo_dsc_csot_csot_120hz_kj7.ko` | Reconstructed KJ7 panel driver |
 | `nfc` | `st21nfc.ko` | ST21 NFC source with KJ7 integration |
 | `touch` | `gt9916_common.ko` | Goodix GT9916 source with KJ7 integration |
+| `touch-ft3683g` | `focaltech_ft3683g.ko` | FocalTech FT3683G SPI-V2 source with KJ7 integration |
 
 Check out this repository at `kernel/tecno/kj7-modules`. The repository name
 does not require placing it under `device/`. Existing local history is retained.

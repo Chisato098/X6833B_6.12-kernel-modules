@@ -14,7 +14,8 @@ KJ7_EXT_MOD_NAMES := \
     nt37703a_fhdp_dsi_vdo_dsc_tm_tm_120hz_kj7.ko \
     rm69220_fhdp_dsi_vdo_dsc_csot_csot_120hz_kj7.ko \
     st21nfc.ko \
-    gt9916_common.ko
+    gt9916_common.ko \
+    focaltech_ft3683g.ko
 KJ7_EXT_MOD_TARGETS := $(addprefix $(KJ7_EXT_MOD_OUT)/,$(KJ7_EXT_MOD_NAMES))
 KJ7_EXT_MOD_SRCS := $(shell find $(KJ7_MODULES_ROOT) -type f \
     \( -name '*.c' -o -name '*.h' -o -name '*.sh' -o -name '*.mk' \

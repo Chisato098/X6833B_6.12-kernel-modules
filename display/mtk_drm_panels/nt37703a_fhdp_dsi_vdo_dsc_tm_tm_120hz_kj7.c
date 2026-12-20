@@ -590,6 +590,44 @@ static int panel_hbm_set_cmdq(struct drm_panel *panel, void *dsi,
 	return 0;
 }
 
+static int panel_hbm_set_lcm_cmdq(struct drm_panel *panel, void *handle, bool en)
+{
+	struct kj7_panel_lcm *ctx = panel_to_kj7_lcm(panel);
+	struct mtk_ddic_dsi_msg msg;
+	u8 cmd_buf[8][16];
+	const struct LCM_setting_table *tbl;
+	unsigned int i, count;
+	int ret;
+
+	if (ctx->hbm_en == en)
+		return 0;
+
+	memset(&msg, 0, sizeof(msg));
+	apply_nt37703a_hbm_cfg(en);
+	tbl = en ? hbm_mode_enter_setting : hbm_mode_exit_setting;
+	count = en ? ARRAY_SIZE(hbm_mode_enter_setting) : ARRAY_SIZE(hbm_mode_exit_setting);
+
+	for (i = 0; i < count && i < ARRAY_SIZE(cmd_buf); i++) {
+		if (tbl[i].cmd == REGFLAG_DELAY)
+			continue;
+		cmd_buf[i][0] = tbl[i].cmd;
+		if (tbl[i].count > 0)
+			memcpy(&cmd_buf[i][1], tbl[i].para_list, tbl[i].count);
+		kj7_msg_add(&msg, cmd_buf[i], tbl[i].count + 1);
+	}
+
+	pr_info("[LCM] %s FPS=%dHz en=%d, mapped_level=%d, aod=%d\n",
+		__func__, g_lcm_fresh_mode, en, mapped_level, g_aod_enable);
+	ret = set_lcm_wrapper((struct cmdq_pkt *)handle, &msg, 1);
+	if (ret == 0) {
+		ctx->hbm_en = en;
+		ctx->hbm_wait = true;
+	} else {
+		pr_err("[LCM] %s failed ret=%d\n", __func__, ret);
+	}
+	return ret;
+}
+
 static void panel_hbm_get_state(struct drm_panel *panel, bool *state)
 {
 	*state = panel_to_kj7_lcm(panel)->hbm_en;
@@ -660,6 +698,7 @@ static struct mtk_panel_funcs ext_funcs = {
 	.doze_enable = panel_doze_enable,
 	.doze_disable = panel_doze_disable,
 	.hbm_set_cmdq = panel_hbm_set_cmdq,
+	.hbm_set_lcm_cmdq = panel_hbm_set_lcm_cmdq,
 	.hbm_get_state = panel_hbm_get_state,
 	.hbm_get_wait_state = panel_hbm_get_wait_state,
 	.hbm_set_wait_state = panel_hbm_set_wait_state,

@@ -11,6 +11,7 @@
 #include <linux/mutex.h>
 #include <linux/delay.h>
 #include <linux/workqueue.h>
+#include <linux/device.h>
 #include <linux/pinctrl/consumer.h>
 #include "flashlight.h"
 #include "flashlight-core.h"
@@ -59,6 +60,84 @@ struct aw36515_chip {
 };
 
 static struct aw36515_chip *g_aw36515;
+static struct class *aw36515_torch_class;
+static struct device *aw36515_torch_dev;
+static struct class *aw36515_sub_torch_class;
+static struct device *aw36515_sub_torch_dev;
+static int aw36515_torch_val;
+static int aw36515_sub_torch_val;
+
+static int aw36515_enable_locked(struct aw36515_chip *chip, int channel, bool enable);
+
+static ssize_t torch_level_show(struct device *dev,
+				struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%d\n", aw36515_torch_val);
+}
+
+static ssize_t torch_level_store(struct device *dev,
+				 struct device_attribute *attr,
+				 const char *buf, size_t count)
+{
+	int val = 0;
+
+	if (kstrtoint(buf, 10, &val))
+		return -EINVAL;
+	if (val < 0)
+		val = 0;
+	if (val > 6)
+		val = 6;
+	aw36515_torch_val = val;
+
+	if (g_aw36515) {
+		mutex_lock(&g_aw36515->lock);
+		if (val == 0) {
+			aw36515_enable_locked(g_aw36515, 1, false);
+		} else {
+			g_aw36515->channel[1].level = val - 1;
+			aw36515_enable_locked(g_aw36515, 1, true);
+		}
+		mutex_unlock(&g_aw36515->lock);
+	}
+	return count;
+}
+
+static DEVICE_ATTR_RW(torch_level);
+
+static ssize_t sub_torch_level_show(struct device *dev,
+				    struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%d\n", aw36515_sub_torch_val);
+}
+
+static ssize_t sub_torch_level_store(struct device *dev,
+				     struct device_attribute *attr,
+				     const char *buf, size_t count)
+{
+	int val = 0;
+
+	if (kstrtoint(buf, 10, &val))
+		return -EINVAL;
+	if (val < 0)
+		val = 0;
+	if (val > 1)
+		val = 1;
+	aw36515_sub_torch_val = val;
+
+	if (g_aw36515) {
+		mutex_lock(&g_aw36515->lock);
+		if (val == 0) {
+			aw36515_enable_locked(g_aw36515, 0, false);
+		} else {
+			g_aw36515->channel[0].level = 0;
+			aw36515_enable_locked(g_aw36515, 0, true);
+		}
+		mutex_unlock(&g_aw36515->lock);
+	}
+	return count;
+}
+
+static DEVICE_ATTR_RW(sub_torch_level);
 static struct pinctrl *aw36515_pinctrl;
 static struct pinctrl_state *aw36515_hwen_high;
 static struct pinctrl_state *aw36515_hwen_low;
@@ -345,6 +424,32 @@ static int aw36515_i2c_probe(struct i2c_client *client)
 		}
 	}
 
+	aw36515_torch_class = class_create("torch");
+	if (!IS_ERR(aw36515_torch_class)) {
+		aw36515_torch_dev = device_create(aw36515_torch_class, NULL, 0, NULL, "torch");
+		if (!IS_ERR(aw36515_torch_dev)) {
+			if (device_create_file(aw36515_torch_dev, &dev_attr_torch_level))
+				dev_warn(&client->dev, "Failed to create torch_level sysfs\n");
+		} else {
+			aw36515_torch_dev = NULL;
+		}
+	} else {
+		aw36515_torch_class = NULL;
+	}
+
+	aw36515_sub_torch_class = class_create("sub_torch");
+	if (!IS_ERR(aw36515_sub_torch_class)) {
+		aw36515_sub_torch_dev = device_create(aw36515_sub_torch_class, NULL, 0, NULL, "sub_torch");
+		if (!IS_ERR(aw36515_sub_torch_dev)) {
+			if (device_create_file(aw36515_sub_torch_dev, &dev_attr_sub_torch_level))
+				dev_warn(&client->dev, "Failed to create sub_torch_level sysfs\n");
+		} else {
+			aw36515_sub_torch_dev = NULL;
+		}
+	} else {
+		aw36515_sub_torch_class = NULL;
+	}
+
 	dev_info(&client->dev, "aw36515 probed\n");
 	return 0;
 }
@@ -353,6 +458,25 @@ static void aw36515_i2c_remove(struct i2c_client *client)
 {
 	struct aw36515_chip *chip = i2c_get_clientdata(client);
 	int i;
+
+	if (aw36515_torch_dev) {
+		device_remove_file(aw36515_torch_dev, &dev_attr_torch_level);
+		device_destroy(aw36515_torch_class, 0);
+		aw36515_torch_dev = NULL;
+	}
+	if (aw36515_torch_class) {
+		class_destroy(aw36515_torch_class);
+		aw36515_torch_class = NULL;
+	}
+	if (aw36515_sub_torch_dev) {
+		device_remove_file(aw36515_sub_torch_dev, &dev_attr_sub_torch_level);
+		device_destroy(aw36515_sub_torch_class, 0);
+		aw36515_sub_torch_dev = NULL;
+	}
+	if (aw36515_sub_torch_class) {
+		class_destroy(aw36515_sub_torch_class);
+		aw36515_sub_torch_class = NULL;
+	}
 
 	for (i = 0; i < ARRAY_SIZE(aw36515_dev_id); i++)
 		flashlight_dev_unregister_by_device_id(&aw36515_dev_id[i]);

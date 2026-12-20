@@ -1442,8 +1442,10 @@ static int fts_input_init(struct fts_ts_data *ts_data)
     }
 
 #if FTS_TOUCH_HIRES_EN
-    touch_x_max = (pdata->x_max + 1) * FTS_TOUCH_HIRES_X - 1;
-    touch_y_max = (pdata->y_max + 1) * FTS_TOUCH_HIRES_X - 1;
+    if (pdata->x_max <= 4096) {
+        touch_x_max = (pdata->x_max + 1) * FTS_TOUCH_HIRES_X - 1;
+        touch_y_max = (pdata->y_max + 1) * FTS_TOUCH_HIRES_X - 1;
+    }
 #endif
 
 #if FTS_MT_PROTOCOL_B_EN

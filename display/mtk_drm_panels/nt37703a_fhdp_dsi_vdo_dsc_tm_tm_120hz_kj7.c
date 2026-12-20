@@ -291,8 +291,8 @@ static int __maybe_unused panel_ext_lcm_power_set(struct drm_panel *panel, int o
 }
 
 static unsigned int kj7_rc_buf_thresh[] = {
-	14, 28, 42, 56, 70, 84, 98,
-	105, 112, 119, 121, 123, 125, 126,
+	896, 1792, 2688, 3584, 4480, 5376, 6272,
+	6720, 7168, 7616, 7744, 7872, 8000, 8064,
 };
 static unsigned int kj7_range_min_qp[] = {
 	0, 0, 1, 1, 3, 3, 3, 3, 3, 3, 5, 5, 5, 7, 13,

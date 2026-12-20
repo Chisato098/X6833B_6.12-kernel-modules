@@ -8,8 +8,8 @@ Usage: build_kj7_modules.sh --kernel-src DIR --kernel-out DIR --output DIR [opti
 
   --clang-bin DIR       Matching LLVM toolchain bin directory (otherwise PATH)
   --extra-symbols FILE  BSP Module.symvers; may be repeated
-  --modules LIST       Space-separated: panel-nt37703a panel-rm69220 nfc touch touch-ft3683g
-                       Defaults to all five modules
+  --modules LIST       Space-separated: panel-nt37703a panel-rm69220 nfc touch touch-ft3683g flashlight
+                       Defaults to all six modules
   --jobs N             Parallel build jobs (defaults to nproc)
   --help               Show this help
 
@@ -24,7 +24,7 @@ kernel_out=
 output=
 clang_bin=
 jobs=$(nproc)
-modules='panel-nt37703a panel-rm69220 nfc touch touch-ft3683g'
+modules='panel-nt37703a panel-rm69220 nfc touch touch-ft3683g flashlight'
 extra_symbols=()
 while (($#)); do
     case "$1" in
@@ -86,6 +86,7 @@ for name in "${selected[@]}"; do
         nfc) outputs+=(nfc/st21nfc/st21nfc.ko) ;;
         touch) outputs+=(touchscreen/gt9916_common/gt9916_common.ko) ;;
         touch-ft3683g) outputs+=(touchscreen/focaltech_ft3683g/focaltech_ft3683g.ko) ;;
+        flashlight) outputs+=(flashlight/flashlights-aw36515/flashlights-aw36515.ko) ;;
         *) fail "Unknown module: $name" ;;
     esac
 done

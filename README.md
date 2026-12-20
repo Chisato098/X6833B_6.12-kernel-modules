@@ -12,15 +12,15 @@ Source for four external modules used by TECNO Spark 20 Pro+ (KJ7 / MT6789):
 Check out this repository at `kernel/tecno/kj7-modules`. The repository name
 does not require placing it under `device/`. Existing local history is retained.
 
-These sources target the KJ7 5.10 vendor interfaces. The panel drivers are
-reconstructions, not an OEM source release. The local MediaTek headers encode
-the KJ7 5.10 ABI; `mtk_panel_ext.h` asserts 60,904-byte parameters and a 248-byte
-callback table. They do not describe the donor 6.12 ABI. Porting to 6.12 still
-requires its BSP headers, callback adaptation and build/device validation.
+These sources on the `lineage-24.0-6.12` branch target the `android16-6.12`
+(`6.12.121-RoryKernel`) MT6789 BSP interfaces. The panel drivers are
+reconstructions adapted to the 6.12 MediaTek DRM ABI (`mtk_panel_ext.h` with
+`CONFIG_USDM_PANEL_BIG_LOCK` no-op lock hooks, `CUSTOMER_USE_SIMPLE_API=1`
+`set_lcm_backlight_cmdq`, and `mtk_panel_ext_param_get`), alongside Linux 6.12
+ports of `gt9916_common` and `st21nfc`.
 
 This repository does not replace the storage, GPU, camera, charging or other
 vendor modules. GT9916 support does not cover every KJ7 touchscreen variant.
-No new module build or hardware validation is claimed by this source publication.
 
 ## Build
 

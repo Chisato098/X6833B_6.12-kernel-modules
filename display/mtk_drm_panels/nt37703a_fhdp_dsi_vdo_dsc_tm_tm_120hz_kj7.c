@@ -22,7 +22,7 @@
 static u8 bl_tb0[3] = { 0x51, 0x0c, 0x7d };
 static u8 bl_dim[2] = { 0x53, 0x28 };
 static unsigned int mapped_level;
-static unsigned int g_lcm_fresh_mode;
+static unsigned int g_lcm_fresh_mode = MODE_120_FPS;
 static bool g_dim_enable;
 static bool g_need_dim_enable;
 static bool g_aod_enable;
@@ -528,6 +528,8 @@ static void apply_nt37703a_hbm_cfg(bool en)
 		return;
 	}
 
+	hbm_mode_enter_setting[2].para_list[0] = 0x08;
+	hbm_mode_enter_setting[2].para_list[1] = 0x00;
 	hbm_mode_enter_setting[2].para_list[4] = 0x08;
 	hbm_mode_enter_setting[2].para_list[5] = 0x00;
 
@@ -615,6 +617,8 @@ static int panel_hbm_set_lcm_cmdq(struct drm_panel *panel, void *handle, bool en
 			memcpy(&cmd_buf[i][1], tbl[i].para_list, tbl[i].count);
 		kj7_msg_add(&msg, cmd_buf[i], tbl[i].count + 1);
 	}
+	if (!en && mapped_level > 0)
+		kj7_msg_add(&msg, bl_tb0, sizeof(bl_tb0));
 
 	pr_info("[LCM] %s FPS=%dHz en=%d, mapped_level=%d, aod=%d\n",
 		__func__, g_lcm_fresh_mode, en, mapped_level, g_aod_enable);
@@ -798,6 +802,7 @@ static int lcm_unprepare(struct drm_panel *panel)
 	ctx->error = 0;
 	ctx->prepared = false;
 	ctx->hbm_en = false;
+	ctx->hbm_wait = false;
 	g_need_dim_enable = false;
 	pr_info("[LCM] %s end\n", __func__);
 	return 0;

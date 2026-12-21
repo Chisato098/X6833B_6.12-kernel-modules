@@ -286,6 +286,20 @@ void fts_fod_report_key(struct fts_ts_data *ts_data)
     }
 }
 
+void fts_fod_release_key(struct fts_ts_data *ts_data)
+{
+    if (!ts_data || !ts_data->input_dev)
+        return;
+
+    ts_data->fod_fp_down = false;
+    if (ts_data->fod_info.fp_down_report) {
+        ts_data->fod_info.fp_down_report = 0;
+        input_report_key(ts_data->input_dev, KEY_GESTURE_FOD, 0);
+        input_sync(ts_data->input_dev);
+        FTS_DEBUG("KEY_GESTURE_FOD, 0 (released)");
+    }
+}
+
 
 void fts_palm_to_sleep_report_key(struct fts_ts_data *ts_data)
 {
@@ -322,7 +336,7 @@ static void fts_gesture_report(struct input_dev *input_dev, int gesture_id)
         gesture = KEY_GESTURE_DOWN;
         break;
     case GESTURE_DOUBLECLICK:
-        gesture = KEY_GESTURE_U;
+        gesture = KEY_GESTURE_WAKEUP;
         break;
     case GESTURE_SINGLECLICK:
         gesture = KEY_GESTURE_WAKEUP;

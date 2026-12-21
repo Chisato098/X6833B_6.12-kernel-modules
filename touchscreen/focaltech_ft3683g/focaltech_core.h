@@ -407,6 +407,7 @@ int fts_gesture_point_show(struct seq_file *s, void *unused);
 #if FTS_FOD_EN
 void fts_fod_enable(int enable);
 void fts_fod_report_key(struct fts_ts_data *ts_data);
+void fts_fod_release_key(struct fts_ts_data *ts_data);
 int fts_fod_readdata(struct fts_ts_data *ts_data);
 #endif
 

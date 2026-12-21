@@ -502,7 +502,9 @@ void fts_fod_enable(int enable)
 {
     struct fts_ts_data *ts_data = fts_data;
 
-    ts_data->fod_fp_down = false;
+    mutex_lock(&ts_data->report_mutex);
+    fts_fod_release_key(ts_data);
+    mutex_unlock(&ts_data->report_mutex);
     if (enable == FTS_FOD_ENABLE) {
         FTS_INFO("Fod enable");
         ts_data->fod_mode = ENABLE;
@@ -690,6 +692,9 @@ void fts_release_all_finger(void)
 
     ts_data->touch_points = 0;
     ts_data->key_state = 0;
+#if FTS_FOD_EN
+    fts_fod_release_key(ts_data);
+#endif
     mutex_unlock(&ts_data->report_mutex);
 }
 

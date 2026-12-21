@@ -144,8 +144,9 @@ static struct pinctrl_state *aw36515_hwen_low;
 
 static struct flashlight_device_id aw36515_dev_id[] = {
 	/* { type, ct, part, "NAME", channel, decouple } */
-	{ 0, 0, 0, AW36515_NAME, 0, 0 },
-	{ 0, 1, 0, AW36515_NAME, 1, 0 },
+	/* Hardware LED2 (channel 1) = rear main flash; LED1 (channel 0) = front sub flash */
+	{ 0, 0, 0, AW36515_NAME, 1, 1 },
+	{ 1, 0, 0, AW36515_NAME, 0, 1 },
 };
 
 static int aw36515_write_reg(struct i2c_client *client, u8 reg, u8 val)

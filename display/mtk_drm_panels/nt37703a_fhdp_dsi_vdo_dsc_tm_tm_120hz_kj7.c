@@ -688,6 +688,32 @@ static int kj7_set_panel_lock_pid(struct drm_panel *panel, int pid)
 }
 #endif
 
+static int kj7_mode_switch(struct drm_panel *panel,
+			   struct drm_connector *connector,
+			   unsigned int cur_mode, unsigned int dst_mode,
+			   enum MTK_PANEL_MODE_SWITCH_STAGE stage)
+{
+	struct kj7_panel_lcm *ctx = panel_to_kj7_lcm(panel);
+	struct drm_display_mode *m = kj7_get_mode_by_id(connector, dst_mode);
+	u8 fps_tb[2] = { 0x2f, 0x01 };
+
+	if (!m || stage != AFTER_DSI_POWERON || !ctx->prepared)
+		return 0;
+
+	if (drm_mode_vrefresh(m) == MODE_60_FPS)
+		fps_tb[1] = 0x02;
+	else if (drm_mode_vrefresh(m) == MODE_120_FPS)
+		fps_tb[1] = 0x01;
+	else
+		return 0;
+
+	pr_info("[LCM] %s switch to %uHz (0x2f 0x%02x)\n",
+		__func__, drm_mode_vrefresh(m), fps_tb[1]);
+	ctx->error = 0;
+	kj7_dsi_write(ctx, fps_tb, sizeof(fps_tb));
+	return 0;
+}
+
 static struct mtk_panel_funcs ext_funcs = {
 #if IS_ENABLED(CONFIG_USDM_PANEL_BIG_LOCK)
 	.set_panel_lock = kj7_set_panel_lock,
@@ -699,6 +725,7 @@ static struct mtk_panel_funcs ext_funcs = {
 	.ata_check = kj7_ata_check_0a_9c,
 	.ext_param_set = mtk_panel_ext_param_set,
 	.ext_param_get = mtk_panel_ext_param_get,
+	.mode_switch = kj7_mode_switch,
 	.doze_enable = panel_doze_enable,
 	.doze_disable = panel_doze_disable,
 	.hbm_set_cmdq = panel_hbm_set_cmdq,

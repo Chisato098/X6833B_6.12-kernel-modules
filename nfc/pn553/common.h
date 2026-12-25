@@ -21,6 +21,7 @@
 #define _COMMON_H_
 
 #include <linux/cdev.h>
+#include <linux/completion.h>
 
 #include "i2c_drv.h"
 
@@ -75,6 +76,7 @@
 #define NFC_SET_PWR			_IOW(NFC_MAGIC, 0x01, uint32_t)
 #define ESE_SET_PWR			_IOW(NFC_MAGIC, 0x02, uint32_t)
 #define ESE_GET_PWR			_IOR(NFC_MAGIC, 0x03, uint32_t)
+#define NFC_SET_RESET_READ_PENDING	_IOW(NFC_MAGIC, 0x04, uint32_t)
 
 #define DTS_IRQ_GPIO_STR		"nxp,pn544-irq"
 #define DTS_VEN_GPIO_STR		"nxp,pn544-ven"
@@ -114,30 +116,12 @@ enum nfc_state_flags {
 	/* nfc booted in Fw teared mode */
 	NFC_STATE_FW_TEARED = 0x4,
 };
-/*
- * Power state for IBI handing, mainly needed to defer the IBI handling
- *  for the IBI received in suspend state to do it later in resume call
- */
-enum pm_state_flags {
-	PM_STATE_NORMAL = 0,
-	PM_STATE_SUSPEND,
-	PM_STATE_IBI_BEFORE_RESUME,
-};
 
-/* Enum for GPIO values */
-enum gpio_values {
-	GPIO_INPUT = 0x0,
-	GPIO_OUTPUT = 0x1,
-	GPIO_HIGH = 0x2,
-	GPIO_OUTPUT_HIGH = 0x3,
-	GPIO_IRQ = 0x4,
-};
-
-/* NFC GPIO variables */
+/* Preserve errors, including -EPROBE_DEFER, from the GPIO provider. */
 struct platform_gpio {
-	unsigned int irq;
-	unsigned int ven;
-	unsigned int dwl_req;
+	int irq;
+	int ven;
+	int dwl_req;
 };
 
 /* NFC Struct to get all the required configs from DTS */
@@ -147,13 +131,15 @@ struct platform_configs {
 
 /* cold reset Features specific Parameters */
 struct cold_reset {
-	bool rsp_pending;	/* cmd rsp pending status */
-	bool in_progress;	/* for cold reset when gurad timer in progress */
+	bool hal_read_pending;
+	uint8_t pending_oid;
+	spinlock_t rsp_lock;
+	struct completion response;
+	bool in_progress;	/* cold reset guard timer */
 	bool reset_protection;	/* reset protection enabled/disabled */
-	uint8_t status;		/* status from response buffer */
+	int status;		/* status from response buffer or negative errno */
 	uint8_t rst_prot_src;	/* reset protection source (SPI, NFC) */
 	struct timer_list timer;
-	wait_queue_head_t read_wq;
 };
 
 /* Device specific structure */
@@ -161,12 +147,13 @@ struct nfc_dev {
 	wait_queue_head_t read_wq;
 	struct mutex read_mutex;
 	struct mutex write_mutex;
-	uint8_t *read_kbuf;
-	uint8_t *write_kbuf;
+	uint8_t read_kbuf[MAX_NCI_BUFFER_SIZE];
+	uint8_t write_kbuf[MAX_DL_BUFFER_SIZE];
 	struct mutex dev_ref_mutex;
 	unsigned int dev_ref_count;
 	struct class *nfc_class;
-	struct device *nfc_device;
+	struct device nfc_device;
+	bool disconnected;
 	struct cdev c_dev;
 	dev_t devno;
 	/* Interface flag */
@@ -194,17 +181,14 @@ struct nfc_dev {
 int nfc_dev_open(struct inode *inode, struct file *filp);
 int nfc_dev_flush(struct file *pfile, fl_owner_t id);
 int nfc_dev_close(struct inode *inode, struct file *filp);
-long nfc_dev_compat_ioctl(struct file *pfile, unsigned int cmd,
-		      unsigned long arg);
 long nfc_dev_ioctl(struct file *pfile, unsigned int cmd, unsigned long arg);
 int nfc_parse_dt(struct device *dev, struct platform_configs *nfc_configs,
 		 uint8_t interface);
 int nfc_misc_register(struct nfc_dev *nfc_dev,
 		      const struct file_operations *nfc_fops, int count,
-		      char *devname, char *classname);
+		      const char *devname, const char *classname);
 void nfc_misc_unregister(struct nfc_dev *nfc_dev, int count);
-int configure_gpio(unsigned int gpio, int flag);
+void nfc_device_release(struct device *dev);
 void gpio_set_ven(struct nfc_dev *nfc_dev, int value);
-void gpio_free_all(struct nfc_dev *nfc_dev);
 int validate_nfc_state_nci(struct nfc_dev *nfc_dev);
 #endif /* _COMMON_H_ */

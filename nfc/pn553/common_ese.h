@@ -90,7 +90,7 @@ enum ese_ioctl_request {
 					((buf[1] == CLD_RST_OID) || \
 					(buf[1] == RST_PROT_OID)))
 
-void wakeup_on_prop_rsp(struct nfc_dev *nfc_dev, uint8_t *buf);
+void wakeup_on_prop_rsp(struct nfc_dev *nfc_dev, uint8_t oid, int status);
 int nfc_ese_pwr(struct nfc_dev *nfc_dev, unsigned long arg);
 void ese_cold_reset_release(struct nfc_dev *nfc_dev);
 void common_ese_init(struct nfc_dev *nfc_dev);

@@ -1,446 +1,240 @@
-/******************************************************************************
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
  * Copyright (C) 2015, The Linux Foundation. All rights reserved.
  * Copyright (C) 2019-2022 NXP
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
- *
- ******************************************************************************/
-#include <linux/gpio.h>
-#include <linux/of_gpio.h>
+ * Adapted for the X6833B V908 NFC HAL and Linux 6.12.
+ */
 #include <linux/delay.h>
+#include <linux/gpio.h>
+#include <linux/module.h>
+#include <linux/of_gpio.h>
 
 #include "common_ese.h"
 
-int nfc_parse_dt(struct device *dev, struct platform_configs *nfc_configs,
-		 uint8_t interface)
+/* V908 uses PN544 DT properties and the four scalar NXP HAL ioctls. */
+static_assert(NFC_SET_PWR == 0x4004e901);
+static_assert(ESE_SET_PWR == 0x4004e902);
+static_assert(ESE_GET_PWR == 0x8004e903);
+static_assert(NFC_SET_RESET_READ_PENDING == 0x4004e904);
+
+int nfc_parse_dt(struct device *dev, struct platform_configs *configs,
+		 u8 interface)
 {
+	struct platform_gpio *gpio = &configs->gpio;
 	struct device_node *np = dev->of_node;
-	struct platform_gpio *nfc_gpio = &nfc_configs->gpio;
+	int ret;
 
-	if (!np) {
-		pr_err("%s: nfc of_node NULL\n", __func__);
+	if (!np || interface != PLATFORM_IF_I2C)
 		return -EINVAL;
-	}
 
-	nfc_gpio->irq = -EINVAL;
-	nfc_gpio->dwl_req = -EINVAL;
-	nfc_gpio->ven = -EINVAL;
+	/* The V908 binding predates the standard -gpios property names. */
+	gpio->irq = of_get_named_gpio(np, DTS_IRQ_GPIO_STR, 0);
+	if (gpio->irq < 0)
+		return gpio->irq;
+	gpio->ven = of_get_named_gpio(np, DTS_VEN_GPIO_STR, 0);
+	if (gpio->ven < 0)
+		return gpio->ven;
+	gpio->dwl_req = of_get_named_gpio(np, DTS_FWDN_GPIO_STR, 0);
+	if (gpio->dwl_req < 0)
+		return gpio->dwl_req;
 
-	/* irq required for i2c based chips only */
-	if (interface == PLATFORM_IF_I2C) {
-		nfc_gpio->irq = of_get_named_gpio(np, DTS_IRQ_GPIO_STR, 0);
-		if ((!gpio_is_valid(nfc_gpio->irq))) {
-			pr_err("%s: irq gpio invalid %d\n", __func__,
-			       nfc_gpio->irq);
-			return -EINVAL;
-		}
-		pr_info("%s: irq %d\n", __func__, nfc_gpio->irq);
-	}
-	nfc_gpio->ven = of_get_named_gpio(np, DTS_VEN_GPIO_STR, 0);
-	if ((!gpio_is_valid(nfc_gpio->ven))) {
-		pr_err("%s: ven gpio invalid %d\n", __func__, nfc_gpio->ven);
-		return -EINVAL;
-	}
-	/* some products like sn220 does not required fw dwl pin */
-	nfc_gpio->dwl_req = of_get_named_gpio(np, DTS_FWDN_GPIO_STR, 0);
-	if ((!gpio_is_valid(nfc_gpio->dwl_req)))
-		pr_warn("%s: dwl_req gpio invalid %d\n", __func__,
-			nfc_gpio->dwl_req);
-
-	pr_info("%s: %d, %d, %d\n", __func__, nfc_gpio->irq, nfc_gpio->ven,
-		nfc_gpio->dwl_req);
-	return 0;
+	ret = devm_gpio_request_one(dev, gpio->irq, GPIOF_IN, "nfc_irq");
+	if (ret)
+		return ret;
+	ret = devm_gpio_request_one(dev, gpio->ven, GPIOF_OUT_INIT_LOW, "nfc_ven");
+	if (ret)
+		return ret;
+	return devm_gpio_request_one(dev, gpio->dwl_req, GPIOF_OUT_INIT_LOW, "nfc_fw");
 }
 
-void set_valid_gpio(int gpio, int value)
+static void set_gpio(int gpio, int value)
 {
-	if (gpio_is_valid(gpio)) {
-		pr_debug("%s: gpio %d value %d\n", __func__, gpio, value);
-		gpio_set_value(gpio, value);
-		/* hardware dependent delay */
-		usleep_range(NFC_GPIO_SET_WAIT_TIME_US,
-			     NFC_GPIO_SET_WAIT_TIME_US + 100);
-	}
+	gpio_set_value(gpio, value);
+	usleep_range(NFC_GPIO_SET_WAIT_TIME_US, NFC_GPIO_SET_WAIT_TIME_US + 100);
 }
 
-int get_valid_gpio(int gpio)
+void gpio_set_ven(struct nfc_dev *nfc, int value)
 {
-	int value = -EINVAL;
-
-	if (gpio_is_valid(gpio)) {
-		value = gpio_get_value(gpio);
-		pr_debug("%s: gpio %d value %d\n", __func__, gpio, value);
-	}
-	return value;
+	if (gpio_get_value(nfc->configs.gpio.ven) == value)
+		return;
+	if (value)
+		ese_cold_reset_release(nfc);
+	set_gpio(nfc->configs.gpio.ven, value);
 }
 
-void gpio_set_ven(struct nfc_dev *nfc_dev, int value)
+void nfc_device_release(struct device *dev)
 {
-	struct platform_gpio *nfc_gpio = &nfc_dev->configs.gpio;
-
-	if (gpio_get_value(nfc_gpio->ven) != value) {
-		pr_debug("%s: value %d\n", __func__, value);
-		/* reset on change in level from high to low */
-		if (value)
-			ese_cold_reset_release(nfc_dev);
-
-		gpio_set_value(nfc_gpio->ven, value);
-		/* hardware dependent delay */
-		usleep_range(NFC_GPIO_SET_WAIT_TIME_US,
-			     NFC_GPIO_SET_WAIT_TIME_US + 100);
-	}
+	kfree(container_of(dev, struct nfc_dev, nfc_device));
 }
 
-int configure_gpio(unsigned int gpio, int flag)
+void nfc_misc_unregister(struct nfc_dev *nfc, int count)
+{
+	cdev_device_del(&nfc->c_dev, &nfc->nfc_device);
+	class_destroy(nfc->nfc_class);
+	unregister_chrdev_region(nfc->devno, count);
+}
+
+int nfc_misc_register(struct nfc_dev *nfc, const struct file_operations *fops,
+		      int count, const char *devname, const char *classname)
 {
 	int ret;
 
-	pr_debug("%s: nfc gpio [%d] flag [%01x]\n", __func__, gpio, flag);
-	if (gpio_is_valid(gpio)) {
-		ret = gpio_request(gpio, "nfc_gpio");
-		if (ret) {
-			pr_err("%s: unable to request nfc gpio [%d]\n",
-			       __func__, gpio);
-			return ret;
-		}
-		/* set direction and value for output pin */
-		if (flag & GPIO_OUTPUT) {
-			ret = gpio_direction_output(gpio, (GPIO_HIGH & flag));
-			pr_debug("%s: nfc o/p gpio %d level %d\n", __func__,
-				 gpio, gpio_get_value(gpio));
-		} else {
-			ret = gpio_direction_input(gpio);
-			pr_debug("%s: nfc i/p gpio %d\n", __func__, gpio);
-		}
-
-		if (ret) {
-			pr_err("%s: unable to set direction for nfc gpio [%d]\n",
-			       __func__, gpio);
-			gpio_free(gpio);
-			return ret;
-		}
-		/* Consider value as control for input IRQ pin */
-		if (flag & GPIO_IRQ) {
-			ret = gpio_to_irq(gpio);
-			if (ret < 0) {
-				pr_err("%s: unable to set irq [%d]\n", __func__,
-				       gpio);
-				gpio_free(gpio);
-				return ret;
-			}
-			pr_debug("%s: gpio_to_irq successful [%d]\n", __func__,
-				 gpio);
-			return ret;
-		}
-	} else {
-		pr_err("%s: invalid gpio\n", __func__);
-		ret = -EINVAL;
+	ret = alloc_chrdev_region(&nfc->devno, 0, count, devname);
+	if (ret)
+		return ret;
+	nfc->nfc_class = class_create(classname);
+	if (IS_ERR(nfc->nfc_class)) {
+		ret = PTR_ERR(nfc->nfc_class);
+		goto err_region;
 	}
+	cdev_init(&nfc->c_dev, fops);
+	nfc->c_dev.owner = THIS_MODULE;
+	nfc->nfc_device.devt = nfc->devno;
+	nfc->nfc_device.class = nfc->nfc_class;
+	ret = dev_set_name(&nfc->nfc_device, "%s", devname);
+	if (!ret)
+		ret = cdev_device_add(&nfc->c_dev, &nfc->nfc_device);
+	if (!ret)
+		return 0;
+	class_destroy(nfc->nfc_class);
+err_region:
+	unregister_chrdev_region(nfc->devno, count);
 	return ret;
 }
 
-void gpio_free_all(struct nfc_dev *nfc_dev)
+static int nfc_ioctl_power_states(struct nfc_dev *nfc, unsigned long arg)
 {
-	struct platform_gpio *nfc_gpio = &nfc_dev->configs.gpio;
+	int fw = nfc->configs.gpio.dwl_req;
 
-	if (gpio_is_valid(nfc_gpio->dwl_req))
-		gpio_free(nfc_gpio->dwl_req);
-
-	if (gpio_is_valid(nfc_gpio->irq))
-		gpio_free(nfc_gpio->irq);
-
-	if (gpio_is_valid(nfc_gpio->ven))
-		gpio_free(nfc_gpio->ven);
-}
-
-void nfc_misc_unregister(struct nfc_dev *nfc_dev, int count)
-{
-	pr_debug("%s: entry\n", __func__);
-	device_destroy(nfc_dev->nfc_class, nfc_dev->devno);
-	cdev_del(&nfc_dev->c_dev);
-	class_destroy(nfc_dev->nfc_class);
-	unregister_chrdev_region(nfc_dev->devno, count);
-}
-
-int nfc_misc_register(struct nfc_dev *nfc_dev,
-		      const struct file_operations *nfc_fops, int count,
-		      char *devname, char *classname)
-{
-	int ret = 0;
-
-	ret = alloc_chrdev_region(&nfc_dev->devno, 0, count, devname);
-	if (ret < 0) {
-		pr_err("%s: failed to alloc chrdev region ret %d\n", __func__,
-		       ret);
-		return ret;
-	}
-	nfc_dev->nfc_class = class_create(THIS_MODULE, classname);
-	if (IS_ERR(nfc_dev->nfc_class)) {
-		ret = PTR_ERR(nfc_dev->nfc_class);
-		pr_err("%s: failed to register device class ret %d\n", __func__,
-		       ret);
-		unregister_chrdev_region(nfc_dev->devno, count);
-		return ret;
-	}
-	cdev_init(&nfc_dev->c_dev, nfc_fops);
-	ret = cdev_add(&nfc_dev->c_dev, nfc_dev->devno, count);
-	if (ret < 0) {
-		pr_err("%s: failed to add cdev ret %d\n", __func__, ret);
-		class_destroy(nfc_dev->nfc_class);
-		unregister_chrdev_region(nfc_dev->devno, count);
-		return ret;
-	}
-	nfc_dev->nfc_device = device_create(nfc_dev->nfc_class, NULL,
-					    nfc_dev->devno, nfc_dev, devname);
-	if (IS_ERR(nfc_dev->nfc_device)) {
-		ret = PTR_ERR(nfc_dev->nfc_device);
-		pr_err("%s: failed to create the device ret %d\n", __func__,
-		       ret);
-		cdev_del(&nfc_dev->c_dev);
-		class_destroy(nfc_dev->nfc_class);
-		unregister_chrdev_region(nfc_dev->devno, count);
-		return ret;
-	}
-	return 0;
-}
-
-/**
- * nfc_ioctl_power_states() - power control
- * @nfc_dev:    nfc device data structure
- * @arg:    mode that we want to move to
- *
- * Device power control. Depending on the arg value, device moves to
- * different states, refer common.h for args
- *
- * Return: -ENOIOCTLCMD if arg is not supported, 0 if Success(or no issue)
- * and error ret code otherwise
- */
-static int nfc_ioctl_power_states(struct nfc_dev *nfc_dev, unsigned long arg)
-{
-	int ret = 0;
-	struct platform_gpio *nfc_gpio = &nfc_dev->configs.gpio;
-
-	if (arg == NFC_POWER_OFF) {
-		/*
-		 * We are attempting a hardware reset so let us disable
-		 * interrupts to avoid spurious notifications to upper
-		 * layers.
-		 */
-		nfc_dev->nfc_disable_intr(nfc_dev);
-		set_valid_gpio(nfc_gpio->dwl_req, 0);
-		gpio_set_ven(nfc_dev, 0);
-		nfc_dev->nfc_ven_enabled = false;
-	} else if (arg == NFC_POWER_ON) {
-		nfc_dev->nfc_enable_intr(nfc_dev);
-		set_valid_gpio(nfc_gpio->dwl_req, 0);
-
-		gpio_set_ven(nfc_dev, 1);
-		nfc_dev->nfc_ven_enabled = true;
-	} else if (arg == NFC_FW_DWL_VEN_TOGGLE) {
-		/*
-		 * We are switching to download Mode, toggle the enable pin
-		 * in order to set the NFCC in the new mode
-		 */
-		nfc_dev->nfc_disable_intr(nfc_dev);
-		set_valid_gpio(nfc_gpio->dwl_req, 1);
-		nfc_dev->nfc_state = NFC_STATE_FW_DWL;
-		gpio_set_ven(nfc_dev, 0);
-		gpio_set_ven(nfc_dev, 1);
-		nfc_dev->nfc_enable_intr(nfc_dev);
-	} else if (arg == NFC_FW_DWL_HIGH) {
-		/*
-		 * Setting firmware download gpio to HIGH
-		 * before FW download start
-		 */
-		set_valid_gpio(nfc_gpio->dwl_req, 1);
-		nfc_dev->nfc_state = NFC_STATE_FW_DWL;
-
-	} else if (arg == NFC_VEN_FORCED_HARD_RESET) {
-		nfc_dev->nfc_disable_intr(nfc_dev);
-		gpio_set_ven(nfc_dev, 0);
-		gpio_set_ven(nfc_dev, 1);
-		nfc_dev->nfc_enable_intr(nfc_dev);
-	} else if (arg == NFC_FW_DWL_LOW) {
-		/*
-		 * Setting firmware download gpio to LOW
-		 * FW download finished
-		 */
-		set_valid_gpio(nfc_gpio->dwl_req, 0);
-		nfc_dev->nfc_state = NFC_STATE_NCI;
-	} else {
-		pr_err("%s: bad arg %lu\n", __func__, arg);
-		ret = -ENOIOCTLCMD;
-	}
-	return ret;
-}
-
-#ifdef CONFIG_COMPAT
-/**
- * nfc_dev_compat_ioctl - used to set or get data from upper layer.
- * @pfile   file node for opened device.
- * @cmd     ioctl type from upper layer.
- * @arg     ioctl arg from upper layer.
- *
- * NFC and ESE Device power control, based on the argument value
- *
- * Return: -ENOIOCTLCMD if arg is not supported
- * 0 if Success(or no issue)
- * 0 or 1 in case of arg is ESE_GET_PWR/ESE_POWER_STATE
- * and error ret code otherwise
- */
-long nfc_dev_compat_ioctl(struct file *pfile, unsigned int cmd,
-		      unsigned long arg)
-{
-	int ret = 0;
-	arg = (compat_u64)arg;
-	pr_debug("%s: cmd = %x arg = %zx\n", __func__, cmd, arg);
-	ret = nfc_dev_ioctl(pfile, cmd, arg);
-	return ret;
-}
-#endif
-
-/**
- * nfc_dev_ioctl - used to set or get data from upper layer.
- * @pfile   file node for opened device.
- * @cmd     ioctl type from upper layer.
- * @arg     ioctl arg from upper layer.
- *
- * NFC and ESE Device power control, based on the argument value
- *
- * Return: -ENOIOCTLCMD if arg is not supported
- * 0 if Success(or no issue)
- * 0 or 1 in case of arg is ESE_GET_PWR/ESE_POWER_STATE
- * and error ret code otherwise
- */
-long nfc_dev_ioctl(struct file *pfile, unsigned int cmd, unsigned long arg)
-{
-	int ret = 0;
-	struct nfc_dev *nfc_dev = pfile->private_data;
-
-	if (!nfc_dev)
-		return -ENODEV;
-
-	pr_debug("%s: cmd = %x arg = %zx\n", __func__, cmd, arg);
-	switch (cmd) {
-	case NFC_SET_PWR:
-		ret = nfc_ioctl_power_states(nfc_dev, arg);
+	switch (arg) {
+	case NFC_POWER_OFF:
+		nfc->nfc_disable_intr(nfc);
+		set_gpio(fw, 0);
+		gpio_set_ven(nfc, 0);
+		nfc->nfc_ven_enabled = false;
+		wake_up(&nfc->read_wq);
 		break;
-	case ESE_SET_PWR:
-		ret = nfc_ese_pwr(nfc_dev, arg);
+	case NFC_POWER_ON:
+		nfc->nfc_enable_intr(nfc);
+		set_gpio(fw, 0);
+		gpio_set_ven(nfc, 1);
+		nfc->nfc_state = NFC_STATE_NCI;
+		nfc->nfc_ven_enabled = true;
 		break;
-	case ESE_GET_PWR:
-		ret = nfc_ese_pwr(nfc_dev, ESE_POWER_STATE);
+	case NFC_FW_DWL_VEN_TOGGLE:
+	case NFC_VEN_FORCED_HARD_RESET:
+		nfc->nfc_disable_intr(nfc);
+		if (arg == NFC_FW_DWL_VEN_TOGGLE) {
+			set_gpio(fw, 1);
+			nfc->nfc_state = NFC_STATE_FW_DWL;
+		}
+		gpio_set_ven(nfc, 0);
+		gpio_set_ven(nfc, 1);
+		nfc->nfc_enable_intr(nfc);
+		break;
+	case NFC_FW_DWL_HIGH:
+	case NFC_FW_DWL_LOW:
+		set_gpio(fw, arg == NFC_FW_DWL_HIGH);
+		nfc->nfc_state = arg == NFC_FW_DWL_HIGH ? NFC_STATE_FW_DWL : NFC_STATE_NCI;
 		break;
 	default:
-		pr_err("%s: bad cmd %lu\n", __func__, arg);
-		ret = -ENOIOCTLCMD;
-	};
+		return -ENOIOCTLCMD;
+	}
+	return 0;
+}
+
+long nfc_dev_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	struct nfc_dev *nfc = file->private_data;
+	long ret;
+
+	mutex_lock(&nfc->dev_ref_mutex);
+	if (nfc->disconnected) {
+		ret = -ENODEV;
+	} else {
+		switch (cmd) {
+		case NFC_SET_PWR:
+			ret = nfc_ioctl_power_states(nfc, arg);
+			break;
+		case ESE_SET_PWR:
+			ret = nfc_ese_pwr(nfc, arg);
+			break;
+		case ESE_GET_PWR:
+			ret = nfc_ese_pwr(nfc, ESE_POWER_STATE);
+			break;
+		case NFC_SET_RESET_READ_PENDING:
+			if (arg > 1) {
+				ret = -EINVAL;
+				break;
+			}
+			nfc->cold_reset.hal_read_pending = arg;
+			if (arg)
+				nfc->nfc_state = NFC_STATE_NCI;
+			ret = 0;
+			break;
+		default:
+			ret = -ENOIOCTLCMD;
+		}
+	}
+	mutex_unlock(&nfc->dev_ref_mutex);
 	return ret;
 }
 
-int nfc_dev_open(struct inode *inode, struct file *filp)
+int nfc_dev_open(struct inode *inode, struct file *file)
 {
-	struct nfc_dev *nfc_dev = NULL;
-	nfc_dev = container_of(inode->i_cdev, struct nfc_dev, c_dev);
+	struct nfc_dev *nfc = container_of(inode->i_cdev, struct nfc_dev, c_dev);
 
-	if (!nfc_dev)
+	mutex_lock(&nfc->dev_ref_mutex);
+	if (nfc->disconnected) {
+		mutex_unlock(&nfc->dev_ref_mutex);
 		return -ENODEV;
-
-	pr_debug("%s: %d, %d\n", __func__, imajor(inode), iminor(inode));
-
-	mutex_lock(&nfc_dev->dev_ref_mutex);
-
-	filp->private_data = nfc_dev;
-
-	if (nfc_dev->dev_ref_count == 0) {
-		set_valid_gpio(nfc_dev->configs.gpio.dwl_req, 0);
-
-		nfc_dev->nfc_enable_intr(nfc_dev);
 	}
-	nfc_dev->dev_ref_count = nfc_dev->dev_ref_count + 1;
-	mutex_unlock(&nfc_dev->dev_ref_mutex);
+	get_device(&nfc->nfc_device);
+	file->private_data = nfc;
+	if (!nfc->dev_ref_count++) {
+		set_gpio(nfc->configs.gpio.dwl_req, 0);
+		nfc->nfc_enable_intr(nfc);
+	}
+	mutex_unlock(&nfc->dev_ref_mutex);
+	return nonseekable_open(inode, file);
+}
+
+int nfc_dev_flush(struct file *file, fl_owner_t id)
+{
+	struct nfc_dev *nfc = file->private_data;
+
+	if (!mutex_trylock(&nfc->read_mutex)) {
+		WRITE_ONCE(nfc->release_read, true);
+		wake_up(&nfc->read_wq);
+		mutex_lock(&nfc->read_mutex);
+		WRITE_ONCE(nfc->release_read, false);
+	}
+	mutex_unlock(&nfc->read_mutex);
 	return 0;
 }
 
-int nfc_dev_flush(struct file *pfile, fl_owner_t id)
+int nfc_dev_close(struct inode *inode, struct file *file)
 {
-	struct nfc_dev *nfc_dev = pfile->private_data;
+	struct nfc_dev *nfc = file->private_data;
 
-	if (!nfc_dev)
-		return -ENODEV;
-	/*
-	 * release blocked user thread waiting for pending read during close
-	 */
-	if (!mutex_trylock(&nfc_dev->read_mutex)) {
-		nfc_dev->release_read = true;
-		nfc_dev->nfc_disable_intr(nfc_dev);
-		wake_up(&nfc_dev->read_wq);
-		pr_debug("%s: waiting for release of blocked read\n", __func__);
-		mutex_lock(&nfc_dev->read_mutex);
-		nfc_dev->release_read = false;
-	} else {
-		pr_debug("%s: read thread already released\n", __func__);
+	mutex_lock(&nfc->dev_ref_mutex);
+	if (!--nfc->dev_ref_count && !nfc->disconnected) {
+		nfc->cold_reset.hal_read_pending = false;
+		if (nfc->cold_reset.reset_protection)
+			nfc_ese_pwr(nfc, ESE_RST_PROT_DIS_NFC);
+		nfc->nfc_disable_intr(nfc);
+		set_gpio(nfc->configs.gpio.dwl_req, 0);
 	}
-	mutex_unlock(&nfc_dev->read_mutex);
+	mutex_unlock(&nfc->dev_ref_mutex);
+	put_device(&nfc->nfc_device);
 	return 0;
 }
 
-int nfc_dev_close(struct inode *inode, struct file *filp)
+int validate_nfc_state_nci(struct nfc_dev *nfc)
 {
-	struct nfc_dev *nfc_dev = NULL;
-	nfc_dev = container_of(inode->i_cdev, struct nfc_dev, c_dev);
-
-	if (!nfc_dev)
+	if (!gpio_get_value(nfc->configs.gpio.ven))
 		return -ENODEV;
-
-	pr_debug("%s: %d, %d\n", __func__, imajor(inode), iminor(inode));
-	mutex_lock(&nfc_dev->dev_ref_mutex);
-	if (nfc_dev->dev_ref_count == 1) {
-		nfc_dev->nfc_disable_intr(nfc_dev);
-		set_valid_gpio(nfc_dev->configs.gpio.dwl_req, 0);
-		/*
-		 * Use "ESE_RST_PROT_DIS" as argument
-		 * if eSE calls flow is via NFC driver
-		 * i.e. direct calls from SPI HAL to NFC driver
-		 */
-		nfc_ese_pwr(nfc_dev, ESE_RST_PROT_DIS_NFC);
-	}
-	if (nfc_dev->dev_ref_count > 0)
-		nfc_dev->dev_ref_count = nfc_dev->dev_ref_count - 1;
-
-	filp->private_data = NULL;
-
-	mutex_unlock(&nfc_dev->dev_ref_mutex);
-	return 0;
-}
-
-int validate_nfc_state_nci(struct nfc_dev *nfc_dev)
-{
-	struct platform_gpio *nfc_gpio = &nfc_dev->configs.gpio;
-
-	if (!gpio_get_value(nfc_gpio->ven)) {
-		pr_err("%s: ven low - nfcc powered off\n", __func__);
-		return -ENODEV;
-	}
-	if (get_valid_gpio(nfc_gpio->dwl_req) == 1) {
-		pr_err("%s: fw download in-progress\n", __func__);
+	if (gpio_get_value(nfc->configs.gpio.dwl_req) || nfc->nfc_state != NFC_STATE_NCI)
 		return -EBUSY;
-	}
-	if (nfc_dev->nfc_state != NFC_STATE_NCI) {
-		pr_err("%s: fw download state\n", __func__);
-		return -EBUSY;
-	}
 	return 0;
 }

@@ -22,28 +22,20 @@
 
 #include "common_ese.h"
 
-static void cold_reset_gaurd_timer_callback(struct timer_list *t)
+static void cold_reset_guard_timer_callback(struct timer_list *t)
 {
 	struct cold_reset *cold_reset = from_timer(cold_reset, t, timer);
 
 	pr_debug("%s: entry\n", __func__);
-	cold_reset->in_progress = false;
+	WRITE_ONCE(cold_reset->in_progress, false);
 }
 
-static long start_cold_reset_guard_timer(struct cold_reset *cold_reset)
+static void start_cold_reset_guard_timer(struct cold_reset *cold_reset)
 {
-	long ret = -EINVAL;
-
-	if (timer_pending(&cold_reset->timer) == 1) {
-		pr_debug("%s: delete pending timer\n", __func__);
-		/* delete timer if already pending */
-		del_timer(&cold_reset->timer);
-	}
-	cold_reset->in_progress = true;
-	timer_setup(&cold_reset->timer, cold_reset_gaurd_timer_callback, 0);
-	ret = mod_timer(&cold_reset->timer,
+	timer_delete_sync(&cold_reset->timer);
+	WRITE_ONCE(cold_reset->in_progress, true);
+	mod_timer(&cold_reset->timer,
 			jiffies + msecs_to_jiffies(ESE_CLD_RST_GUARD_TIME_MS));
-	return ret;
 }
 
 static int send_cold_reset_protection_cmd(struct nfc_dev *nfc_dev,
@@ -86,23 +78,17 @@ exit:
 	return ret;
 }
 
-void wakeup_on_prop_rsp(struct nfc_dev *nfc_dev, uint8_t *buf)
+void wakeup_on_prop_rsp(struct nfc_dev *nfc_dev, uint8_t oid, int status)
 {
 	struct cold_reset *cold_reset = &nfc_dev->cold_reset;
 
-	cold_reset->status = -EIO;
-	if ((NCI_HDR_LEN + buf[NCI_PAYLOAD_LEN_IDX]) != NCI_PROP_MSG_RSP_LEN)
-		pr_err("%s: invalid response for cold_reset/protection\n",
-		       __func__);
-	else
-		cold_reset->status = buf[NCI_PAYLOAD_IDX];
-
-	pr_debug(" %s: NxpNciR 0x%02x%02x%02x%02x\n", __func__,
-		 buf[NCI_HDR_IDX], buf[NCI_HDR_OID_IDX],
-		 buf[NCI_PAYLOAD_LEN_IDX], buf[NCI_PAYLOAD_IDX]);
-
-	cold_reset->rsp_pending = false;
-	wake_up_interruptible(&cold_reset->read_wq);
+	spin_lock(&cold_reset->rsp_lock);
+	if (cold_reset->pending_oid == oid) {
+		cold_reset->status = status;
+		WRITE_ONCE(cold_reset->pending_oid, 0);
+		complete(&cold_reset->response);
+	}
+	spin_unlock(&cold_reset->rsp_lock);
 }
 
 static int validate_cold_reset_protection_request(struct cold_reset *cold_reset,
@@ -147,102 +133,63 @@ static int validate_cold_reset_protection_request(struct cold_reset *cold_reset,
 static int perform_cold_reset_protection(struct nfc_dev *nfc_dev,
 					 unsigned long arg)
 {
-	int ret = 0;
-	int timeout = 0;
-	char *rsp = nfc_dev->read_kbuf;
 	struct cold_reset *cold_reset = &nfc_dev->cold_reset;
+	bool protection = IS_RST_PROT_REQ(arg);
+	long remaining;
+	int ret;
 
-	/* check if NFCC not in the FW download or hard reset state */
+	/* One ioctl owns the command. The HAL reader may deliver its response. */
+	lockdep_assert_held(&nfc_dev->dev_ref_mutex);
 	ret = validate_nfc_state_nci(nfc_dev);
-	if (ret < 0) {
-		pr_err("%s: invalid cmd\n", __func__);
+	if (ret)
 		return ret;
-	}
-
-	/* check if NFCC not in the FW download or hard reset state */
 	ret = validate_cold_reset_protection_request(cold_reset, arg);
-	if (ret < 0) {
-		pr_err("%s: invalid cmd\n", __func__);
-		goto err;
-	}
-
-	/* check if cold reset already in progress */
-	if (IS_CLD_RST_REQ(arg) && cold_reset->in_progress) {
-		pr_err("%s: cold reset already in progress\n", __func__);
-		ret = -EBUSY;
-		goto err;
-	}
-
-	/* enable interrupt if not enabled incase when devnode not opened by HAL */
-	nfc_dev->nfc_enable_intr(nfc_dev);
+	if (ret)
+		return ret;
+	if (!protection && READ_ONCE(cold_reset->in_progress))
+		return -EBUSY;
 
 	mutex_lock(&nfc_dev->write_mutex);
-	/* write api has 15ms maximum wait to clear any pending read before */
+	nfc_dev->nfc_enable_intr(nfc_dev);
+	spin_lock(&cold_reset->rsp_lock);
+	reinit_completion(&cold_reset->response);
 	cold_reset->status = -EIO;
-	cold_reset->rsp_pending = true;
-	ret = send_cold_reset_protection_cmd(nfc_dev, IS_RST_PROT_REQ(arg));
-	if (ret < 0) {
-		mutex_unlock(&nfc_dev->write_mutex);
-		cold_reset->rsp_pending = false;
-		pr_err("%s: failed to send cold reset/protection cmd\n",
-		       __func__);
-		goto err;
-	}
+	WRITE_ONCE(cold_reset->pending_oid, protection ? RST_PROT_OID : CLD_RST_OID);
+	spin_unlock(&cold_reset->rsp_lock);
+	ret = send_cold_reset_protection_cmd(nfc_dev, protection);
+	if (ret < 0)
+		goto finish;
+	if (!protection && !(cold_reset->reset_protection && IS_SRC_NFC(arg)))
+		start_cold_reset_guard_timer(cold_reset);
 
 	ret = 0;
-	/* start the cold reset guard timer */
-	if (IS_CLD_RST_REQ(arg)) {
-		/* Guard timer not needed when OSU over NFC */
-		if (!(cold_reset->reset_protection && IS_SRC_NFC(arg))) {
-			ret = start_cold_reset_guard_timer(cold_reset);
-			if (ret) {
-				mutex_unlock(&nfc_dev->write_mutex);
-				pr_err("%s: error in mod_timer\n", __func__);
-				goto err;
-			}
+	if (!cold_reset->hal_read_pending && mutex_trylock(&nfc_dev->read_mutex)) {
+		if (READ_ONCE(cold_reset->pending_oid)) {
+			ret = nfc_dev->nfc_read(nfc_dev, nfc_dev->read_kbuf,
+						NCI_HDR_LEN, NCI_CMD_RSP_TIMEOUT_MS);
+			if (ret > 0)
+				ret = -EPROTO;
 		}
+		mutex_unlock(&nfc_dev->read_mutex);
+	} else {
+		remaining = wait_for_completion_interruptible_timeout(&cold_reset->response,
+						msecs_to_jiffies(NCI_CMD_RSP_TIMEOUT_MS));
+		if (remaining <= 0)
+			ret = remaining ?: -ETIMEDOUT;
 	}
-
-	timeout = NCI_CMD_RSP_TIMEOUT_MS;
-	do {
-		/* call read api directly if reader thread is not blocked */
-		if (mutex_trylock(&nfc_dev->read_mutex)) {
-			pr_debug("%s: reader thread not pending\n", __func__);
-			ret = nfc_dev->nfc_read(nfc_dev, rsp, 3,
-						timeout);
-			mutex_unlock(&nfc_dev->read_mutex);
-			if (!ret)
-				break;
-			usleep_range(READ_RETRY_WAIT_TIME_US,
-					 READ_RETRY_WAIT_TIME_US + 500);
-		/* Read pending response form the HAL service */
-		} else if (!wait_event_interruptible_timeout(
-					cold_reset->read_wq,
-					cold_reset->rsp_pending == false,
-					msecs_to_jiffies(timeout))) {
-			pr_err("%s: cold reset/prot response timeout\n", __func__);
-			ret = -EAGAIN;
-		}
-	} while (ret == -ERESTARTSYS || ret == -EFAULT);
-	mutex_unlock(&nfc_dev->write_mutex);
-
-	timeout = ESE_CLD_RST_REBOOT_GUARD_TIME_MS;
-	if (ret == 0) { /* success case */
+finish:
+	spin_lock(&cold_reset->rsp_lock);
+	WRITE_ONCE(cold_reset->pending_oid, 0);
+	if (!ret)
 		ret = cold_reset->status;
-		if (IS_RST_PROT_REQ(arg)) {
-			cold_reset->reset_protection = IS_RST_PROT_EN_REQ(arg);
-			cold_reset->rst_prot_src = IS_RST_PROT_EN_REQ(arg) ?
-								 GET_SRC(arg) :
-								 SRC_NONE;
-			/* wait for reboot guard timer */
-		} else if (wait_event_interruptible_timeout(
-				   cold_reset->read_wq, true,
-				   msecs_to_jiffies(timeout)) == 0) {
-			pr_info("%s: reboot guard timer timeout\n", __func__);
-		}
+	spin_unlock(&cold_reset->rsp_lock);
+	mutex_unlock(&nfc_dev->write_mutex);
+	if (!ret && protection) {
+		cold_reset->reset_protection = IS_RST_PROT_EN_REQ(arg);
+		cold_reset->rst_prot_src = IS_RST_PROT_EN_REQ(arg) ? GET_SRC(arg) : SRC_NONE;
+	} else if (!ret) {
+		msleep(ESE_CLD_RST_REBOOT_GUARD_TIME_MS);
 	}
-err:
-	mutex_unlock(&nfc_dev->dev_ref_mutex);
 	return ret;
 }
 
@@ -300,45 +247,13 @@ int nfc_ese_pwr(struct nfc_dev *nfc_dev, unsigned long arg)
 	}
 	return ret;
 }
-EXPORT_SYMBOL(nfc_ese_pwr);
-
-#define ESE_LEGACY_INTERFACE
-#ifdef ESE_LEGACY_INTERFACE
-static struct nfc_dev *nfc_dev_legacy;
-
-/******************************************************************************
- * perform_ese_cold_reset() - It shall be called by others driver(not nfc/ese)
- * to perform cold reset only
- * @arg: request of cold reset from other drivers should be ESE_CLD_RST_OTHER
- *
- * Returns:- 0 in case of success and negative values in case of failure
- *****************************************************************************/
-int perform_ese_cold_reset(unsigned long arg)
-{
-	int ret = 0;
-
-	if (nfc_dev_legacy) {
-		if (IS_CLD_RST_REQ(arg) && IS_SRC_OTHER(arg)) {
-			ret = nfc_ese_pwr(nfc_dev_legacy, arg);
-		} else {
-			pr_err("%s: operation not permitted\n", __func__);
-			return -EPERM;
-		}
-	}
-	pr_debug("%s: arg = %d ret = %lu\n", __func__, arg, ret);
-	return ret;
-}
-EXPORT_SYMBOL(perform_ese_cold_reset);
-#endif /* ESE_LEGACY_INTERFACE */
 
 void ese_cold_reset_release(struct nfc_dev *nfc_dev)
 {
 	struct cold_reset *cold_reset = &nfc_dev->cold_reset;
 
-	cold_reset->rsp_pending = false;
-	cold_reset->in_progress = false;
-	if (timer_pending(&cold_reset->timer) == 1)
-		del_timer(&cold_reset->timer);
+	timer_delete_sync(&cold_reset->timer);
+	WRITE_ONCE(cold_reset->in_progress, false);
 }
 
 void common_ese_init(struct nfc_dev *nfc_dev)
@@ -347,16 +262,12 @@ void common_ese_init(struct nfc_dev *nfc_dev)
 
 	cold_reset->reset_protection = false;
 	cold_reset->rst_prot_src = SRC_NONE;
-	init_waitqueue_head(&cold_reset->read_wq);
-	ese_cold_reset_release(nfc_dev);
-#ifdef ESE_LEGACY_INTERFACE
-	nfc_dev_legacy = nfc_dev;
-#endif /* ESE_LEGACY_INTERFACE */
+	spin_lock_init(&cold_reset->rsp_lock);
+	init_completion(&cold_reset->response);
+	timer_setup(&cold_reset->timer, cold_reset_guard_timer_callback, 0);
 }
 
 void common_ese_exit(struct nfc_dev *nfc_dev)
 {
-#ifdef ESE_LEGACY_INTERFACE
-	nfc_dev_legacy = NULL;
-#endif /* ESE_LEGACY_INTERFACE */
+	timer_shutdown_sync(&nfc_dev->cold_reset.timer);
 }

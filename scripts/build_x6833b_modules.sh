@@ -33,8 +33,10 @@ work=$(mktemp -d -- "$dist/.build.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 cp "$bsp"/flashlight-{core,device}.c "$bsp"/flashlight{,-core,-dt}.h "$work/"
 cp "$driver/flashlights-aw36515.c" "$work/"
+mkdir "$work/pn553"
+cp "$root"/nfc/pn553/{Kbuild,*.c,*.h} "$work/pn553/"
 cat > "$work/Kbuild" <<'KBUILD'
-obj-m := flashlight.o flashlights-aw36515.o
+obj-m := flashlight.o flashlights-aw36515.o pn553/
 flashlight-y := flashlight-core.o flashlight-device.o
 KBUILD
 make -C "$src" O="$out" M="$work" ARCH=arm64 LLVM="${LLVM:-1}" \
@@ -42,7 +44,7 @@ make -C "$src" O="$out" M="$work" ARCH=arm64 LLVM="${LLVM:-1}" \
 
 hash=$(sed -n 's/^CONFIG_MODULE_SIG_HASH="\(.*\)"$/\1/p' "$out/.config")
 [[ -n $hash ]] || fail 'Kernel module signature hash is missing'
-for name in flashlight.ko flashlights-aw36515.ko; do
+for name in flashlight.ko flashlights-aw36515.ko pn553/nfc_i2c.ko; do
     test -s "$work/$name"
     "$out/scripts/sign-file" "$hash" "$out/certs/signing_key.pem" \
         "$out/certs/signing_key.x509" "$work/$name"
@@ -51,4 +53,8 @@ for name in flashlight.ko flashlights-aw36515.ko; do
         [[ -n $(modinfo -F signer "$work/$name") ]]
     fi
 done
-cp "$work"/{flashlight.ko,flashlights-aw36515.ko,Module.symvers} "$dist/"
+if command -v modinfo >/dev/null; then
+    modinfo -F alias "$work/pn553/nfc_i2c.ko" | grep -Fx 'of:N*T*Cnxp,pn544'
+    modinfo -F alias "$work/pn553/nfc_i2c.ko" | grep -Fx 'i2c:pn553'
+fi
+cp "$work"/{flashlight.ko,flashlights-aw36515.ko,pn553/nfc_i2c.ko,Module.symvers} "$dist/"

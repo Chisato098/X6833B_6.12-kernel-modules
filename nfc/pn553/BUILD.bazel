@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+load("//build/bazel_mgk_rules:mgk_ddk_ko.bzl", "define_mgk_ddk_ko")
+
+package(default_visibility = ["//visibility:public"])
+
+define_mgk_ddk_ko(
+    name = "nfc_i2c",
+    srcs = ["common.c", "common_ese.c", "i2c_drv.c"],
+    hdrs = ["common.h", "common_ese.h", "i2c_drv.h"],
+    includes = ["."],
+)

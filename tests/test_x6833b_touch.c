@@ -40,6 +40,12 @@ int main(void)
 	id[4] = 0x65;
 	assert(!nvt_supported_trim(id));
 	assert(nvt_supported_info(info));
+	info[4] = 0x21;
+	info[5] = 0xc0;
+	assert(!nvt_supported_info(info)); /* no mixed scales */
+	info[6] = 0x4c;
+	info[7] = 0xe0;
+	assert(nvt_supported_info(info));
 	info[12] = 0;
 	assert(!nvt_supported_info(info));
 	info[12] = 0xf1;
@@ -55,8 +61,13 @@ int main(void)
 
 		assert(pt.x == 100 * i && pt.y == 250 * i && pt.pressure == (i ? i : 1));
 	}
-	frame[64] ^= 1;
-	assert(nvt_decode_frame(frame, points) == -EBADMSG);
+	for (int i = 0; i < NVT_PACKET_SIZE; i++) {
+		for (int bit = 0; bit < 8; bit++) {
+			frame[i] ^= 1U << bit;
+			assert(nvt_decode_frame(frame, points) == -EBADMSG);
+			frame[i] ^= 1U << bit;
+		}
+	}
 	memset(frame, 0xff, sizeof(frame));
 	contact(frame, 3, 2, 8640, 19680, 255);
 	checksum(frame);

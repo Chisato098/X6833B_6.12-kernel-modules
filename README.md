@@ -1,6 +1,6 @@
 # Infinix X6833B Linux 6.12 board modules
 
-This development branch follows `RapStuff/device_tecno_kj7-kernel-modules-6.12@75d531b86e848d0712210cc5bebd9253ba2c9cfe`. The X6833B targets include the AW36515 flashlight, [NXP I²C NFC](nfc/pn553/README.md) [V908 DSI panels](display/x6833b/) and [HX Novatek SPI touch](touchscreen/x6833b/) for the Infinix Note 30 (MT6789).
+This development branch follows `RapStuff/device_tecno_kj7-kernel-modules-6.12@75d531b86e848d0712210cc5bebd9253ba2c9cfe`. The X6833B targets include the AW36515 flashlight, [NXP I²C NFC](nfc/pn553/README.md), [V908 DSI panels](display/x6833b/) and [HX Novatek SPI touch](touchscreen/x6833b/) for the Infinix Note 30 (MT6789).
 
 The X6833B V908 flashlight data confirms the register tables and both device entries: rear/main on channel 1, front/sub on channel 0. The driver uses the stock `flashlights-aw36515` device name for both entries and keeps the `torch` and `sub_torch` sysfs interfaces. Runtime torch and camera flash tests are pending.
 

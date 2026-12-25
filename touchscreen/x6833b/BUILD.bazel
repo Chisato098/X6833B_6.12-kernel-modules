@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-2.0-only
+load("//build/bazel_mgk_rules:mgk_ddk_ko.bzl", "define_mgk_ddk_ko")
+
+package(default_visibility = ["//visibility:public"])
+
+define_mgk_ddk_ko(
+    name = "x6833b-nvt",
+    srcs = ["x6833b-nvt.c"],
+    hdrs = ["x6833b-nvt-protocol.h"],
+    includes = ["."],
+)

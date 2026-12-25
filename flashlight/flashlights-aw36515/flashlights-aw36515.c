@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * flashlights-aw36515 - Awinic AW36515 dual-channel LED flash driver (6.6 port)
- * Reconstructed from 5.10 stock module RE for TECNO LH8n.
+ * flashlights-aw36515 - Awinic AW36515 dual-channel LED flash driver
+ * Based on the KJ7 port; channel wiring and register levels checked against X6833B V908.
  */
 #include <linux/module.h>
 #include <linux/kernel.h>
@@ -17,6 +17,7 @@
 #include "flashlight-core.h"
 
 #define AW36515_NAME "aw36515"
+#define X6833B_FLASHLIGHT_NAME "flashlights-aw36515"
 #define AW36515_REG_ENABLE	0x01
 #define AW36515_REG_LED1_FLASH	0x03
 #define AW36515_REG_LED2_FLASH	0x04
@@ -27,7 +28,7 @@
 #define AW36515_ENABLE_BOOST	0x08
 #define AW36515_ENABLE_FLASH	0x04
 
-/* Brightness register values from the LH8n stock driver. */
+/* Brightness register values also present in the X6833B V908 stock driver. */
 static const u8 aw36515_torch_level_sub[] = { 0x7f, 0x7f };
 static const u8 aw36515_flash_level_sub[] = { 0x19, 0x4c };
 static const u8 aw36515_torch_level[30] = {
@@ -145,8 +146,8 @@ static struct pinctrl_state *aw36515_hwen_low;
 static struct flashlight_device_id aw36515_dev_id[] = {
 	/* { type, ct, part, "NAME", channel, decouple } */
 	/* Hardware LED2 (channel 1) = rear main flash; LED1 (channel 0) = front sub flash */
-	{ 0, 0, 0, AW36515_NAME, 1, 1 },
-	{ 1, 0, 0, AW36515_NAME, 0, 1 },
+	{ 0, 0, 0, X6833B_FLASHLIGHT_NAME, 1, 1 },
+	{ 1, 0, 0, X6833B_FLASHLIGHT_NAME, 0, 1 },
 };
 
 static int aw36515_write_reg(struct i2c_client *client, u8 reg, u8 val)
